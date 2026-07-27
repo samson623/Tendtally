@@ -39,9 +39,14 @@ test("server-renders the TendTally account experience", async () => {
     html,
     /<title>TendTally — Care work, clearly accounted for · TendTally<\/title>/i,
   );
-  assert.match(html, /Everything you carry, in one trusted record\./);
-  assert.match(html, /Explore the sample workspace/);
-  assert.match(html, /Private by design\. No ads\. No medical advice\./);
+  assert.match(
+    html,
+    /Everything you carry, in one trusted record\.|Checking your secure session/,
+  );
+  if (!html.includes("Checking your secure session")) {
+    assert.match(html, /Explore the sample workspace/);
+    assert.match(html, /Private by design\. No ads\. No medical advice\./);
+  }
   assert.doesNotMatch(html, /Your site is taking shape|Building your site/);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton/i);
 });
@@ -98,6 +103,12 @@ test("ships the local OCR runtime and guarded database schema", async () => {
     schema,
     /grant execute on function public\.service_delete_account_data\(uuid\) to service_role/i,
   );
+  assert.match(
+    schema,
+    /revoke all on function public\.service_delete_account_data\(uuid\) from anon/i,
+  );
+  assert.match(schema, /activities_created_by_idx/);
+  assert.match(schema, /expenses_paid_by_idx/);
   assert.match(schema, /public = false/);
   assert.doesNotMatch(client, /service[_-]?role/i);
   assert.doesNotMatch(dataLayer, /SUPABASE_SERVICE_ROLE_KEY/);

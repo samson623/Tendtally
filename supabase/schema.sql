@@ -152,11 +152,23 @@ create table if not exists public.circle_invitations (
 );
 
 create index if not exists circle_members_user_id_idx on public.circle_members(user_id);
+create index if not exists care_circles_owner_id_idx on public.care_circles(owner_id);
 create index if not exists care_recipients_circle_id_idx on public.care_recipients(circle_id);
+create index if not exists care_recipients_created_by_idx on public.care_recipients(created_by);
 create index if not exists activities_circle_started_idx on public.activities(circle_id, started_at desc);
+create index if not exists activities_recipient_id_idx on public.activities(recipient_id);
+create index if not exists activities_created_by_idx on public.activities(created_by);
 create index if not exists expenses_circle_date_idx on public.expenses(circle_id, expense_date desc);
+create index if not exists expenses_recipient_id_idx on public.expenses(recipient_id);
+create index if not exists expenses_created_by_idx on public.expenses(created_by);
+create index if not exists expenses_paid_by_idx on public.expenses(paid_by);
 create index if not exists contributions_circle_date_idx on public.contributions(circle_id, contribution_date desc);
+create index if not exists contributions_contributor_id_idx on public.contributions(contributor_id);
+create index if not exists contributions_recorded_by_idx on public.contributions(recorded_by);
 create index if not exists help_requests_circle_status_idx on public.help_requests(circle_id, status);
+create index if not exists help_requests_created_by_idx on public.help_requests(created_by);
+create index if not exists help_requests_accepted_by_idx on public.help_requests(accepted_by);
+create index if not exists circle_invitations_invited_by_idx on public.circle_invitations(invited_by);
 create unique index if not exists pending_circle_invitation_idx
   on public.circle_invitations(circle_id, lower(email))
   where accepted_at is null;
@@ -235,6 +247,10 @@ revoke all on function private.is_circle_member(uuid) from public;
 revoke all on function private.can_contribute(uuid) from public;
 revoke all on function private.user_is_circle_member(uuid, uuid) from public;
 revoke all on function private.owns_circle(uuid) from public;
+revoke all on function private.is_circle_member(uuid) from anon;
+revoke all on function private.can_contribute(uuid) from anon;
+revoke all on function private.user_is_circle_member(uuid, uuid) from anon;
+revoke all on function private.owns_circle(uuid) from anon;
 grant execute on function private.is_circle_member(uuid) to authenticated;
 grant execute on function private.can_contribute(uuid) to authenticated;
 grant execute on function private.user_is_circle_member(uuid, uuid) to authenticated;
@@ -260,6 +276,7 @@ as $$
 $$;
 
 revoke all on function private.shares_circle_with_user(uuid) from public;
+revoke all on function private.shares_circle_with_user(uuid) from anon;
 grant execute on function private.shares_circle_with_user(uuid) to authenticated;
 
 create or replace function private.handle_new_user()
@@ -284,6 +301,11 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure private.handle_new_user();
 
+revoke all on function private.handle_new_user() from public;
+revoke all on function private.handle_new_user() from anon;
+revoke all on function private.handle_new_user() from authenticated;
+revoke all on function private.handle_new_user() from service_role;
+
 create or replace function private.add_circle_owner()
 returns trigger
 language plpgsql
@@ -304,6 +326,11 @@ drop trigger if exists on_care_circle_created on public.care_circles;
 create trigger on_care_circle_created
   after insert on public.care_circles
   for each row execute procedure private.add_circle_owner();
+
+revoke all on function private.add_circle_owner() from public;
+revoke all on function private.add_circle_owner() from anon;
+revoke all on function private.add_circle_owner() from authenticated;
+revoke all on function private.add_circle_owner() from service_role;
 
 create or replace function private.preserve_record_identity()
 returns trigger
@@ -348,6 +375,11 @@ drop trigger if exists preserve_help_requests_identity on public.help_requests;
 create trigger preserve_help_requests_identity
   before update on public.help_requests
   for each row execute procedure private.preserve_record_identity();
+
+revoke all on function private.preserve_record_identity() from public;
+revoke all on function private.preserve_record_identity() from anon;
+revoke all on function private.preserve_record_identity() from authenticated;
+revoke all on function private.preserve_record_identity() from service_role;
 
 create or replace function public.accept_circle_invitation(invite_token text)
 returns uuid
@@ -397,6 +429,7 @@ end;
 $$;
 
 revoke all on function public.accept_circle_invitation(text) from public;
+revoke all on function public.accept_circle_invitation(text) from anon;
 grant execute on function public.accept_circle_invitation(text) to authenticated;
 
 create or replace function public.service_delete_account_data(target_user_id uuid)
@@ -426,7 +459,9 @@ end;
 $$;
 
 revoke all on function public.service_delete_account_data(uuid) from public;
+revoke all on function public.service_delete_account_data(uuid) from anon;
 revoke all on function public.service_delete_account_data(uuid) from authenticated;
+revoke all on function public.service_delete_account_data(uuid) from service_role;
 grant execute on function public.service_delete_account_data(uuid) to service_role;
 
 alter table public.profiles enable row level security;
