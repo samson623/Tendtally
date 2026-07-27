@@ -7,12 +7,14 @@ help.
 The beta is deliberately focused:
 
 - Account creation, email sign-in, password reset, and private family circles
-- Care timer and manual time entries
-- Mileage records
+- Care timer plus manual date, start-time, end-time, duration, and notes
+- Mileage records with common trip templates, direct distance, or odometers
 - On-device receipt OCR that fills merchant, date, total, and category
-- Voice-to-record assistance when the browser supports speech recognition
-- Family roles, secure invitation links, and help requests
-- Searchable care log, monthly report, CSV export, and print-to-PDF
+- Payer attribution and duplicate-expense warnings before confirmation
+- Voice assistance that can split one update into care, mileage, and expenses
+- Family roles, secure invitation links, reimbursements, and help requests
+- Searchable care log and a shareable monthly report with category totals,
+  evidence counts, CSV export, and print-to-PDF
 - Mobile-first layouts with an installable web-app manifest
 - No payments during beta
 
@@ -63,12 +65,12 @@ table. Never add a Supabase service-role key to browser environment variables.
 npm run lint
 npx tsc --noEmit
 npm test
-npm audit --omit=dev
+npm audit
 ```
 
 The test suite verifies server-rendered product copy, receipt parsing,
-required OCR assets, private storage configuration, and row-level-security
-coverage.
+multi-record voice parsing, required OCR assets, private storage configuration,
+odometer support, and row-level-security coverage.
 
 ## Beta operating checklist
 

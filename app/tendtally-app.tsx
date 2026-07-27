@@ -31,6 +31,7 @@ import {
   ScanLine,
   Search,
   Settings,
+  Share2,
   ShieldCheck,
   Sparkles,
   Square,
@@ -42,6 +43,7 @@ import {
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { extractReceipt, type ReceiptExtraction } from "@/lib/receipt-ai";
+import { parseVoiceEntry } from "@/lib/voice-ai";
 import {
   getSupabaseBrowserClient,
   isSupabaseConfigured,
@@ -77,6 +79,10 @@ const seededTimeline: TimelineItem[] = [
     detail: "Groceries · Receipt attached",
     time: "Today, 11:42 AM",
     amount: 84.26,
+    recordDate: "2026-07-27",
+    category: "Groceries",
+    receiptAttached: true,
+    expenseStatus: "unreimbursed",
     person: "Angela",
     status: "complete",
   },
@@ -87,6 +93,9 @@ const seededTimeline: TimelineItem[] = [
     detail: "2 hr 15 min · Added by Angela",
     time: "Today, 10:30 AM",
     durationMinutes: 135,
+    recordDate: "2026-07-27",
+    startedAt: "2026-07-27T10:30:00-05:00",
+    source: "timer",
     person: "Angela",
     status: "complete",
   },
@@ -97,6 +106,10 @@ const seededTimeline: TimelineItem[] = [
     detail: "18.4 miles · Personal vehicle",
     time: "Today, 10:28 AM",
     miles: 18.4,
+    odometerStart: 48211.3,
+    odometerEnd: 48229.7,
+    recordDate: "2026-07-27",
+    source: "manual",
     person: "Angela",
     status: "complete",
   },
@@ -107,6 +120,7 @@ const seededTimeline: TimelineItem[] = [
     detail: "For July groceries",
     time: "Yesterday, 6:14 PM",
     amount: 75,
+    recordDate: "2026-07-26",
     person: "Marcus",
     status: "complete",
   },
@@ -198,8 +212,13 @@ const activityCategories = [
 const expenseCategories = [
   "Groceries",
   "Transportation",
+  "Parking & tolls",
+  "Medication & equipment",
   "Personal care",
+  "Paid respite care",
+  "Home modification",
   "Household",
+  "Utilities",
   "Meals",
   "Other",
 ];
@@ -208,6 +227,22 @@ const currency = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
 });
+
+const displayDate = new Date();
+const currentMonthName = new Intl.DateTimeFormat("en-US", {
+  month: "long",
+}).format(displayDate);
+const currentMonthYear = new Intl.DateTimeFormat("en-US", {
+  month: "long",
+  year: "numeric",
+}).format(displayDate);
+const currentDateLabel = new Intl.DateTimeFormat("en-US", {
+  weekday: "long",
+  month: "long",
+  day: "numeric",
+}).format(displayDate);
+const currentPeriodLabel = `${currentMonthName} 1–${displayDate.getDate()}`;
+const reportFileStem = `tendtally-${currentMonthName.toLowerCase()}-${displayDate.getFullYear()}`;
 
 function uid() {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -237,6 +272,12 @@ function itemIcon(kind: ActivityKind) {
     default:
       return HeartHandshake;
   }
+}
+
+function expenseStatusLabel(item: TimelineItem) {
+  if (item.expenseStatus === "settled") return "Settled";
+  if (item.expenseStatus === "partially_reimbursed") return "Partly reimbursed";
+  return "Unreimbursed";
 }
 
 function Brand({ compact = false }: { compact?: boolean }) {
@@ -278,6 +319,43 @@ function LegalDialog({
   onClose: () => void;
 }) {
   const isPrivacy = kind === "privacy";
+  const dialogRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const focusFrame = window.requestAnimationFrame(() => {
+      dialogRef.current?.querySelector<HTMLElement>("button")?.focus();
+    });
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = Array.from(
+        dialogRef.current?.querySelectorAll<HTMLElement>(
+          "button:not(:disabled), a[href]",
+        ) ?? [],
+      );
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      window.cancelAnimationFrame(focusFrame);
+      document.removeEventListener("keydown", handleKey);
+      previouslyFocused?.focus();
+    };
+  }, [onClose]);
+
   return (
     <div
       className="legal-layer"
@@ -287,6 +365,7 @@ function LegalDialog({
       }}
     >
       <section
+        ref={dialogRef}
         className="legal-dialog"
         role="dialog"
         aria-modal="true"
@@ -384,7 +463,10 @@ function AuthScreen({
         const { data, error: signUpError } = await supabase.auth.signUp({
           email,
           password,
-          options: { data: { full_name: fullName } },
+          options: {
+            data: { full_name: fullName },
+            emailRedirectTo: `${window.location.origin}/`,
+          },
         });
         if (signUpError) throw signUpError;
         if (data.session) {
@@ -449,7 +531,7 @@ function AuthScreen({
           </div>
           <div className="auth-story__proof">
             <div className="proof-line">
-              <span>July care record</span>
+              <span>{currentMonthName} care record</span>
               <strong>72 hours</strong>
             </div>
             <div className="proof-line">
@@ -865,6 +947,32 @@ function AppHeader({
 }) {
   const [profileOpen, setProfileOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!profileOpen && !notificationsOpen) return;
+    const dismiss = (event: Event) => {
+      if (
+        event.type === "keydown" &&
+        (event as KeyboardEvent).key !== "Escape"
+      ) {
+        return;
+      }
+      if (
+        event.type === "pointerdown" &&
+        actionsRef.current?.contains(event.target as Node)
+      ) {
+        return;
+      }
+      setProfileOpen(false);
+      setNotificationsOpen(false);
+    };
+    document.addEventListener("keydown", dismiss);
+    document.addEventListener("pointerdown", dismiss);
+    return () => {
+      document.removeEventListener("keydown", dismiss);
+      document.removeEventListener("pointerdown", dismiss);
+    };
+  }, [notificationsOpen, profileOpen]);
   const profileInitials =
     profileName
       .split(/\s+/)
@@ -881,13 +989,17 @@ function AppHeader({
         <span className="mobile-context">{circleName}</span>
         {isDemo ? <span className="preview-badge">Sample workspace</span> : null}
       </div>
-      <div className="app-header__actions">
+      <div className="app-header__actions" ref={actionsRef}>
         <div className="profile-menu">
           <button
             className="icon-button notification-button"
             aria-label="Notifications"
             aria-expanded={notificationsOpen}
-            onClick={() => setNotificationsOpen((value) => !value)}
+            aria-haspopup="true"
+            onClick={() => {
+              setNotificationsOpen((value) => !value);
+              setProfileOpen(false);
+            }}
           >
             <Bell size={19} />
             <span aria-hidden="true" />
@@ -904,8 +1016,12 @@ function AppHeader({
         <div className="profile-menu">
           <button
             className="profile-button"
-            onClick={() => setProfileOpen((value) => !value)}
+            onClick={() => {
+              setProfileOpen((value) => !value);
+              setNotificationsOpen(false);
+            }}
             aria-expanded={profileOpen}
+            aria-haspopup="menu"
           >
             <span className="avatar avatar--clay">{profileInitials}</span>
             <span className="profile-button__name">{profileName}</span>
@@ -965,7 +1081,7 @@ function Overview({
     <div className="page page--overview">
       <section className="welcome-row stagger-in">
         <div>
-          <p className="eyebrow">Monday, July 27</p>
+          <p className="eyebrow">{currentDateLabel}</p>
           <h1>Good afternoon, {profileName.split(/\s+/)[0]}.</h1>
           <p>Here’s what the family care record shows this month.</p>
         </div>
@@ -978,7 +1094,7 @@ function Overview({
       <section className="month-totals stagger-in" aria-labelledby="month-summary">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">July 1–27</p>
+            <p className="eyebrow">{currentPeriodLabel}</p>
             <h2 id="month-summary">This month</h2>
           </div>
           <button className="text-button" onClick={() => onNavigate("reports")}>
@@ -1049,7 +1165,7 @@ function Overview({
           </strong>
           <span>
             {isDemo
-              ? "Sharing the July report may make the workload easier to discuss."
+              ? `Sharing the ${currentMonthName} report may make the workload easier to discuss.`
               : "A shared record can make the workload easier to discuss."}
           </span>
         </div>
@@ -1076,7 +1192,7 @@ function Overview({
           <div className="section-heading">
             <div>
               <p className="eyebrow">Shared effort</p>
-              <h2 id="family-contributions">Family contributions</h2>
+              <h2 id="family-contributions">Family financial support</h2>
             </div>
             <button
               className="icon-button"
@@ -1180,13 +1296,13 @@ function CareLog({
         </div>
         <div className="button button--quiet date-display" aria-label="Current report month">
           <CalendarDays size={18} />
-          July 2026
+          {currentMonthYear}
         </div>
       </div>
       <section className="ledger-section">
         <div className="ledger-date">
           <span>Today</span>
-          <small>July 27</small>
+          <small>{currentDateLabel}</small>
         </div>
         <TimelineList items={filtered} />
       </section>
@@ -1228,7 +1344,7 @@ function Expenses({
       </div>
       <div className="table-shell">
         <div className="table-heading">
-          <strong>July expenses</strong>
+          <strong>{currentMonthName} expenses</strong>
           <span>{recordCount} {recordCount === 1 ? "record" : "records"}</span>
         </div>
         <div className="expense-table">
@@ -1247,7 +1363,17 @@ function Expenses({
                 <span><strong>{item.title}</strong><small>{item.detail}</small></span>
               </span>
               <span>{item.person ?? "Angela"}</span>
-              <span><span className="status status--complete">Documented</span></span>
+              <span>
+                <span
+                  className={
+                    item.expenseStatus === "settled"
+                      ? "status status--complete"
+                      : "status status--open"
+                  }
+                >
+                  {expenseStatusLabel(item)}
+                </span>
+              </span>
               <strong>{currency.format(item.amount ?? 0)}</strong>
             </div>
           ))}
@@ -1317,6 +1443,20 @@ function Family({
     "legend-dot--clay",
     "legend-dot--blue",
   ];
+  const documentedSpending =
+    (isDemo ? 486.72 - 84.26 : 0) +
+    timeline
+      .filter((item) => item.kind === "Expense")
+      .reduce((sum, item) => sum + (item.amount ?? 0), 0);
+  const familyReimbursements =
+    (isDemo ? 150 - 75 : 0) +
+    timeline
+      .filter((item) => item.kind === "Contribution")
+      .reduce((sum, item) => sum + (item.amount ?? 0), 0);
+  const unsettledBalance = Math.max(
+    documentedSpending - familyReimbursements,
+    0,
+  );
 
   return (
     <div className="page">
@@ -1337,7 +1477,7 @@ function Family({
       />
       <section className="workload-section">
         <div className="section-heading">
-          <div><p className="eyebrow">July workload</p><h2>Documented care by person</h2></div>
+          <div><p className="eyebrow">{currentMonthName} workload</p><h2>Documented care by person</h2></div>
         </div>
         <div className="workload-bar" aria-label={workloadLabel}>
           {workload.map((member, index) => (
@@ -1357,6 +1497,25 @@ function Family({
           ))}
         </div>
       </section>
+      <section className="settlement-section" aria-labelledby="settlement-heading">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">Family ledger</p>
+            <h2 id="settlement-heading">Settlement snapshot</h2>
+          </div>
+          <button className="text-button" onClick={onContribution}>
+            Record reimbursement <ArrowRight size={16} />
+          </button>
+        </div>
+        <div className="settlement-metrics">
+          <div><span>Documented spending</span><strong>{currency.format(documentedSpending)}</strong></div>
+          <div><span>Family reimbursements</span><strong>{currency.format(familyReimbursements)}</strong></div>
+          <div><span>Still unsettled</span><strong>{currency.format(unsettledBalance)}</strong></div>
+        </div>
+        <p>
+          This is a factual family ledger, not a legal determination of who owes money.
+        </p>
+      </section>
       <section className="family-directory">
         <div className="section-heading">
           <div><p className="eyebrow">{members.length} {members.length === 1 ? "person" : "people"}</p><h2>Circle members</h2></div>
@@ -1369,7 +1528,7 @@ function Family({
               <span>{member.role} · {member.name === "Angela" ? "Primary caregiver" : "Family member"}</span>
             </div>
             <div className="family-person__numbers">
-              <span>July contribution</span>
+              <span>{currentMonthName} documented</span>
               <strong>{currency.format(member.contributed)}</strong>
             </div>
           </article>
@@ -1399,6 +1558,7 @@ function Reports({
   members: Member[];
   isDemo: boolean;
 }) {
+  const [shareStatus, setShareStatus] = useState("");
   const expenses = timeline.filter((item) => item.kind === "Expense");
   const totalHours =
     (isDemo ? 72 - 135 / 60 : 0) +
@@ -1433,6 +1593,66 @@ function Reports({
         .sort((left, right) => right[1] - left[1])
         .slice(0, 4)
         .map(([label, minutes]) => [label, formatDuration(minutes)]);
+  const expenseCategoryTotals = new Map<string, number>(
+    isDemo
+      ? [
+          ["Groceries", 130.22],
+          ["Transportation", 92.4],
+          ["Personal care", 106.84],
+          ["Household", 73],
+        ]
+      : [],
+  );
+  expenses.forEach((item) => {
+    const category = item.category ?? item.detail.split(" · ")[0] ?? "Other";
+    expenseCategoryTotals.set(
+      category,
+      (expenseCategoryTotals.get(category) ?? 0) + (item.amount ?? 0),
+    );
+  });
+  const expenseCategories: Array<[string, number]> = Array.from(
+    expenseCategoryTotals.entries(),
+  ).sort((left, right) => right[1] - left[1]);
+  const receiptCount =
+    (isDemo ? 13 : 0) +
+    expenses.filter((item) => item.receiptAttached).length;
+  const expenseRecordCount = (isDemo ? 13 : 0) + expenses.length;
+  const documentedRecordCount = (isDemo ? 28 : 0) + timeline.length;
+  const openRequestCount = timeline.filter(
+    (item) => item.kind === "Help request" && item.status === "open",
+  ).length;
+  const outstanding = Math.max(totalExpenses - totalContributions, 0);
+
+  async function shareReport() {
+    const text = [
+      `${currentMonthYear} care record for ${recipientName}`,
+      `${totalHours.toFixed(1)} care hours`,
+      `${totalMiles.toFixed(1)} caregiving miles`,
+      `${currency.format(totalExpenses)} documented spending`,
+      `${currency.format(totalContributions)} family contributions`,
+      `${currency.format(outstanding)} still unreimbursed`,
+      "Prepared with TendTally. Records are for family review, not medical, legal, or tax advice.",
+    ].join("\n");
+    try {
+      if (navigator.share) {
+        setShareStatus("Opening your share menu…");
+        await navigator.share({
+          title: `${currentMonthYear} TendTally report`,
+          text,
+        });
+        setShareStatus("Report shared.");
+      } else {
+        setShareStatus("Copying the report summary…");
+        await navigator.clipboard.writeText(text);
+        setShareStatus("Report summary copied.");
+      }
+    } catch (shareError) {
+      if (shareError instanceof DOMException && shareError.name === "AbortError") {
+        return;
+      }
+      setShareStatus("Sharing was unavailable. Save the PDF or CSV instead.");
+    }
+  }
 
   function downloadCsv() {
     const safeCell = (value: string) => {
@@ -1440,21 +1660,38 @@ function Reports({
       return `"${protectedValue.replaceAll('"', '""')}"`;
     };
     const rows = [
-      ["Type", "Description", "Date", "Amount", "Miles", "Duration"],
+      [
+        "Type",
+        "Description",
+        "Category",
+        "Date",
+        "Amount",
+        "Miles",
+        "Duration",
+        "Person",
+        "Receipt",
+        "Status",
+        "Notes",
+      ],
       ...timeline.map((item) => [
         item.kind,
         item.title,
-        item.time,
+        item.category ?? "",
+        item.recordDate ?? item.time,
         item.amount?.toFixed(2) ?? "",
         item.miles?.toString() ?? "",
         item.durationMinutes?.toString() ?? "",
+        item.person ?? "",
+        item.receiptAttached ? "Attached" : "",
+        item.expenseStatus ?? item.status ?? "",
+        item.notes ?? item.detail,
       ]),
     ];
     const csv = rows.map((row) => row.map((value) => safeCell(String(value))).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
-    link.download = "tendtally-july-2026.csv";
+    link.download = `${reportFileStem}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   }
@@ -1467,15 +1704,17 @@ function Reports({
         description="A neutral summary of documented care—useful for a family conversation or professional review."
         action={
           <div className="button-group">
+            <button className="button button--quiet" onClick={() => void shareReport()}><Share2 size={18} /> Share</button>
             <button className="button button--quiet" onClick={downloadCsv}><Download size={18} /> CSV</button>
             <button className="button button--primary" onClick={() => window.print()}><FileText size={18} /> Save as PDF</button>
           </div>
         }
       />
+      {shareStatus ? <p className="share-status" role="status">{shareStatus}</p> : null}
       <article className="report-paper">
         <header className="report-paper__header">
           <Brand compact />
-          <div><span>Monthly care record</span><strong>July 2026</strong></div>
+          <div><span>Monthly care record</span><strong>{currentMonthYear}</strong></div>
         </header>
         <div className="report-paper__title">
           <p className="eyebrow">Care recipient</p>
@@ -1486,7 +1725,7 @@ function Reports({
           <div><strong>{totalHours.toFixed(1)}</strong><span>care hours</span></div>
           <div><strong>{totalMiles.toFixed(1)}</strong><span>miles driven</span></div>
           <div><strong>{currency.format(totalExpenses)}</strong><span>personal spending</span></div>
-          <div><strong>{currency.format(Math.max(totalExpenses - totalContributions, 0))}</strong><span>unreimbursed</span></div>
+          <div><strong>{currency.format(outstanding)}</strong><span>unreimbursed</span></div>
         </div>
         <div className="report-grid">
           <section>
@@ -1502,7 +1741,7 @@ function Reports({
             </div>
           </section>
           <section>
-            <p className="eyebrow">Family contributions</p>
+            <p className="eyebrow">Documented by family</p>
             <div className="report-lines">
               {members.map((member) => (
                 <div key={member.id}>
@@ -1512,12 +1751,63 @@ function Reports({
               ))}
             </div>
           </section>
+          <section>
+            <p className="eyebrow">Expenses by category</p>
+            <div className="report-lines">
+              {expenseCategories.length ? (
+                expenseCategories.map(([label, value]) => (
+                  <div key={label}>
+                    <span>{label}</span>
+                    <strong>{currency.format(value)}</strong>
+                  </div>
+                ))
+              ) : (
+                <div><span>No expenses recorded yet</span><strong>—</strong></div>
+              )}
+            </div>
+          </section>
+          <section>
+            <p className="eyebrow">Supporting evidence</p>
+            <div className="report-lines">
+              <div><span>Documented records</span><strong>{documentedRecordCount}</strong></div>
+              <div><span>Expense records</span><strong>{expenseRecordCount}</strong></div>
+              <div><span>Receipts attached</span><strong>{receiptCount}</strong></div>
+              <div><span>Open help requests</span><strong>{openRequestCount}</strong></div>
+            </div>
+          </section>
         </div>
+        <section className="report-record-index">
+          <p className="eyebrow">Recent supporting records</p>
+          <div className="report-record-index__list">
+            {timeline.slice(0, 6).map((item) => (
+              <div key={item.id}>
+                <span>
+                  <strong>{item.title}</strong>
+                  <small>{item.detail}</small>
+                </span>
+                <span>
+                  <small>{item.recordDate ?? item.time}</small>
+                  <strong>
+                    {item.amount !== undefined
+                      ? currency.format(item.amount)
+                      : item.miles !== undefined
+                        ? `${item.miles.toFixed(1)} mi`
+                        : item.durationMinutes
+                          ? formatDuration(item.durationMinutes)
+                          : item.status === "open"
+                            ? "Open"
+                            : "Documented"}
+                  </strong>
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
         <div className="report-summary">
           <Sparkles size={19} />
           <p>
             {profileName.split(/\s+/)[0]} prepared this summary from{" "}
-            {timeline.length} documented family records. Amounts are recorded
+            {documentedRecordCount} documented family records. Amounts are recorded
             as family documentation, not a legal determination of money owed.
           </p>
         </div>
@@ -1558,8 +1848,10 @@ function ActionSheet({
   isDemo,
   circleId,
   recipientId,
+  recipientName,
   profileName,
   members,
+  timeline,
 }: {
   sheet: Sheet;
   onClose: () => void;
@@ -1569,8 +1861,10 @@ function ActionSheet({
   isDemo: boolean;
   circleId: string | null;
   recipientId: string | null;
+  recipientName: string;
   profileName: string;
   members: Member[];
+  timeline: TimelineItem[];
 }) {
   const [timerStarted, setTimerStarted] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -1583,8 +1877,16 @@ function ActionSheet({
   const [listening, setListening] = useState(false);
   const [actionError, setActionError] = useState("");
   const [inviteLink, setInviteLink] = useState("");
+  const [duplicateWarning, setDuplicateWarning] = useState("");
   const [busy, setBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const voiceRecords = useMemo(() => parseVoiceEntry(voiceText), [voiceText]);
+  const recordPersonName =
+    members.find(
+      (member) =>
+        member.name === profileName ||
+        profileName.startsWith(`${member.name} `),
+    )?.name ?? profileName;
 
   useEffect(() => {
     if (!timerStarted) return;
@@ -1612,14 +1914,33 @@ function ActionSheet({
         ?.focus();
     });
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setReceiptFile(null);
-      setReceiptPreview("");
-      setExtraction(null);
-      setScanStatus("idle");
-      setActionError("");
-      setInviteLink("");
-      onClose();
+      if (event.key === "Escape") {
+        setReceiptFile(null);
+        setReceiptPreview("");
+        setExtraction(null);
+        setScanStatus("idle");
+        setActionError("");
+        setInviteLink("");
+        setDuplicateWarning("");
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          ".action-sheet button:not(:disabled), .action-sheet input:not(:disabled), .action-sheet select:not(:disabled), .action-sheet textarea:not(:disabled), .action-sheet a[href]",
+        ),
+      ).filter((element) => element.offsetParent !== null);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     document.addEventListener("keydown", handleKey);
     return () => {
@@ -1638,6 +1959,7 @@ function ActionSheet({
     setScanStatus("idle");
     setActionError("");
     setInviteLink("");
+    setDuplicateWarning("");
     onClose();
   };
 
@@ -1645,18 +1967,27 @@ function ActionSheet({
     item: Omit<TimelineItem, "id" | "time">,
     options?: { alreadyPersisted?: boolean },
   ) {
-    const completeItem: TimelineItem = {
+    await addItems([item], options);
+  }
+
+  async function addItems(
+    items: Array<Omit<TimelineItem, "id" | "time">>,
+    options?: { alreadyPersisted?: boolean },
+  ) {
+    const completeItems: TimelineItem[] = items.map((item) => ({
       ...item,
       id: uid(),
       time: "Just now",
-    };
+    }));
     setActionError("");
     setBusy(true);
     try {
       if (!isDemo && !options?.alreadyPersisted) {
-        await onPersistItem(completeItem);
+        for (const item of completeItems) {
+          await onPersistItem(item);
+        }
       }
-      onAddTimeline(completeItem);
+      completeItems.forEach(onAddTimeline);
       close();
     } catch (saveError) {
       setActionError(
@@ -1670,7 +2001,14 @@ function ActionSheet({
   }
 
   async function persistExpense(
-    values: { merchant: string; amount: number; category: string; date: string; notes: string },
+    values: {
+      merchant: string;
+      amount: number;
+      category: string;
+      date: string;
+      notes: string;
+      paidById: string;
+    },
   ) {
     const supabase = getSupabaseBrowserClient();
     if (!supabase || !session || !circleId) return;
@@ -1700,7 +2038,7 @@ function ActionSheet({
       amount: values.amount,
       category: values.category,
       expense_date: values.date,
-      paid_by: session.user.id,
+      paid_by: values.paidById || session.user.id,
       notes: values.notes || null,
       receipt_path: receiptPath,
       status: "unreimbursed",
@@ -1778,11 +2116,13 @@ function ActionSheet({
         <header className="action-sheet__header">
           <div>
             <p className="eyebrow">
-              {sheet === "expense"
-                ? "AI-assisted"
-                : sheet === "settings"
+              {sheet === "settings"
                   ? "Account & privacy"
-                  : "Care circle"}
+                  : sheet === "invite" ||
+                      sheet === "help" ||
+                      sheet === "contribution"
+                    ? "Care circle"
+                    : `For ${recipientName}`}
             </p>
             <h2 id="sheet-title">
               {sheet === "timer" && "Track a care session"}
@@ -1822,14 +2162,47 @@ function ActionSheet({
                 const data = new FormData(event.currentTarget);
                 const category = String(data.get("category") ?? "Other care");
                 const notes = String(data.get("notes") ?? "").trim();
-                const minutes = Math.max(1, timerStarted ? Math.ceil(elapsed / 60) : Number(data.get("minutes") ?? 30));
+                const recordDate = String(
+                  data.get("date") ?? new Date().toISOString().slice(0, 10),
+                );
+                const startTime = String(data.get("startTime") ?? "");
+                const endTime = String(data.get("endTime") ?? "");
+                if (!timerStarted && Boolean(startTime) !== Boolean(endTime)) {
+                  setActionError("Enter both a start and end time, or leave both blank.");
+                  return;
+                }
+                let minutes = Number(data.get("minutes") ?? 30);
+                let startedAt = timerStarted
+                  ? new Date(timerStarted).toISOString()
+                  : undefined;
+                let endedAt = timerStarted ? new Date().toISOString() : undefined;
+                if (!timerStarted && startTime && endTime) {
+                  const [startHour, startMinute] = startTime.split(":").map(Number);
+                  const [endHour, endMinute] = endTime.split(":").map(Number);
+                  let difference =
+                    endHour * 60 + endMinute - (startHour * 60 + startMinute);
+                  if (difference <= 0) difference += 24 * 60;
+                  minutes = difference;
+                  startedAt = new Date(`${recordDate}T${startTime}`).toISOString();
+                  endedAt = new Date(
+                    new Date(startedAt).getTime() + minutes * 60_000,
+                  ).toISOString();
+                }
+                minutes = Math.max(
+                  1,
+                  timerStarted ? Math.ceil(elapsed / 60) : minutes,
+                );
                 await addItem({
                   kind: "Care session",
                   title: category,
-                  detail: `${formatDuration(minutes)} · Added by ${profileName}`,
+                  detail: `${formatDuration(minutes)} · Added by ${recordPersonName}`,
                   durationMinutes: minutes,
+                  recordDate,
+                  startedAt,
+                  endedAt,
                   notes,
-                  person: profileName,
+                  source: timerStarted ? "timer" : "manual",
+                  person: recordPersonName,
                   status: "complete",
                 });
               }}
@@ -1840,9 +2213,39 @@ function ActionSheet({
                 </select>
               </Field>
               {!timerStarted ? (
-                <Field label="Or enter time manually">
-                  <div className="input-suffix"><input name="minutes" type="number" min="1" max="1440" defaultValue="30" /><span>minutes</span></div>
-                </Field>
+                <>
+                  <Field label="Date">
+                    <input
+                      name="date"
+                      type="date"
+                      defaultValue={new Date().toISOString().slice(0, 10)}
+                      required
+                    />
+                  </Field>
+                  <div className="field-grid">
+                    <Field label="Start time">
+                      <input name="startTime" type="time" />
+                    </Field>
+                    <Field label="End time">
+                      <input name="endTime" type="time" />
+                    </Field>
+                  </div>
+                  <Field
+                    label="Duration"
+                    hint="Use start and end times above, or enter the total here."
+                  >
+                    <div className="input-suffix">
+                      <input
+                        name="minutes"
+                        type="number"
+                        min="1"
+                        max="1440"
+                        defaultValue="30"
+                      />
+                      <span>minutes</span>
+                    </div>
+                  </Field>
+                </>
               ) : null}
               <Field label="Optional note">
                 <textarea name="notes" rows={3} maxLength={500} placeholder="A brief, non-medical note" />
@@ -1916,6 +2319,11 @@ function ActionSheet({
             {extraction ? (
               <form
                 className="receipt-form"
+                onChange={() => {
+                  if (!duplicateWarning) return;
+                  setDuplicateWarning("");
+                  setActionError("");
+                }}
                 onSubmit={async (event) => {
                   event.preventDefault();
                   const data = new FormData(event.currentTarget);
@@ -1924,14 +2332,53 @@ function ActionSheet({
                   const category = String(data.get("category") ?? "Other");
                   const date = String(data.get("date") ?? new Date().toISOString().slice(0, 10));
                   const notes = String(data.get("notes") ?? "").trim();
+                  const paidById = String(
+                    data.get("paidById") ??
+                      members.find((member) => member.name === profileName)?.id ??
+                      session?.user.id ??
+                      "",
+                  );
+                  const payerName =
+                    members.find((member) => member.id === paidById)?.name ??
+                    profileName;
+                  const duplicate = timeline.find(
+                    (item) =>
+                      item.kind === "Expense" &&
+                      item.title.trim().toLowerCase() ===
+                        merchant.toLowerCase() &&
+                      Math.abs((item.amount ?? 0) - amount) < 0.01 &&
+                      item.recordDate === date,
+                  );
+                  const allowDuplicate = data.get("allowDuplicate") === "on";
+                  if (duplicate && !allowDuplicate) {
+                    setDuplicateWarning(
+                      `${merchant} · ${currency.format(amount)} · ${date}`,
+                    );
+                    setActionError(
+                      "This looks like an expense already in the care record. Review it before saving another copy.",
+                    );
+                    return;
+                  }
                   try {
-                    await persistExpense({ merchant, amount, category, date, notes });
+                    await persistExpense({
+                      merchant,
+                      amount,
+                      category,
+                      date,
+                      notes,
+                      paidById,
+                    });
                     await addItem({
                       kind: "Expense",
                       title: merchant || "Care expense",
                       detail: `${category} · Receipt attached`,
                       amount,
-                      person: profileName,
+                      recordDate: date,
+                      category,
+                      receiptAttached: true,
+                      expenseStatus: "unreimbursed",
+                      notes,
+                      person: payerName,
                       status: "complete",
                     }, { alreadyPersisted: true });
                   } catch (saveError) {
@@ -1952,7 +2399,29 @@ function ActionSheet({
                   <Field label="Total"><div className="input-prefix"><span>$</span><input name="amount" type="number" min="0" step="0.01" defaultValue={extraction.total} required /></div></Field>
                   <Field label="Category"><select name="category" defaultValue={extraction.category}>{expenseCategories.map((category) => <option key={category}>{category}</option>)}</select></Field>
                 </div>
+                <Field label="Paid by">
+                  <select
+                    name="paidById"
+                    defaultValue={
+                      members.find((member) => member.name === profileName)?.id ??
+                      members[0]?.id
+                    }
+                  >
+                    {members.map((member) => (
+                      <option key={member.id} value={member.id}>{member.name}</option>
+                    ))}
+                  </select>
+                </Field>
                 <Field label="Optional note"><textarea name="notes" rows={2} maxLength={500} placeholder="What was this purchase for?" /></Field>
+                {duplicateWarning ? (
+                  <label className="duplicate-confirm">
+                    <input name="allowDuplicate" type="checkbox" required />
+                    <span>
+                      <strong>Save this possible duplicate</strong>
+                      <small>{duplicateWarning}</small>
+                    </span>
+                  </label>
+                ) : null}
                 <div className="review-note"><Check size={16} /><span>Review the AI-filled fields before saving.</span></div>
                 <button className="button button--primary button--full" type="submit">Confirm expense <ArrowRight size={18} /></button>
               </form>
@@ -1964,14 +2433,78 @@ function ActionSheet({
           <form className="sheet-body" onSubmit={async (event) => {
             event.preventDefault();
             const data = new FormData(event.currentTarget);
-            const miles = Number(data.get("miles") ?? 0);
-            const destination = String(data.get("destination") ?? "Caregiving trip").trim();
+            const manualMiles = Number(data.get("miles") ?? 0);
+            const odometerStart = Number(data.get("odometerStart") ?? 0);
+            const odometerEnd = Number(data.get("odometerEnd") ?? 0);
+            const hasOdometer = odometerStart > 0 || odometerEnd > 0;
+            if (
+              hasOdometer &&
+              (!(odometerStart > 0) || odometerEnd < odometerStart)
+            ) {
+              setActionError(
+                "Enter both odometer readings and make sure the ending reading is higher.",
+              );
+              return;
+            }
+            const miles =
+              manualMiles > 0 ? manualMiles : odometerEnd - odometerStart;
+            if (!(miles > 0 && miles <= 5000)) {
+              setActionError(
+                "Enter the trip distance or both starting and ending odometer readings.",
+              );
+              return;
+            }
+            const template = String(
+              data.get("template") ?? "Caregiving trip",
+            );
+            const destination =
+              String(data.get("destination") ?? "").trim() || template;
             const recordDate = String(data.get("date") ?? "");
-            await addItem({ kind: "Mileage", title: destination, detail: `${miles.toFixed(1)} miles · Personal vehicle`, miles, recordDate, person: profileName, status: "complete" });
+            const notes = String(data.get("notes") ?? "").trim();
+            const odometerDetail = hasOdometer
+              ? ` · Odometer ${odometerStart.toFixed(1)}–${odometerEnd.toFixed(1)}`
+              : "";
+            await addItem({
+              kind: "Mileage",
+              title: destination,
+              detail: `${miles.toFixed(1)} miles · Personal vehicle${odometerDetail}`,
+              miles,
+              odometerStart: hasOdometer ? odometerStart : undefined,
+              odometerEnd: hasOdometer ? odometerEnd : undefined,
+              recordDate,
+              notes,
+              source: "manual",
+              person: recordPersonName,
+              status: "complete",
+            });
           }}>
-            <Field label="Destination or purpose"><input name="destination" required maxLength={100} placeholder="Grocery store round trip" /></Field>
-            <Field label="Distance"><div className="input-suffix"><input name="miles" type="number" min="0.1" max="2000" step="0.1" required placeholder="0.0" /><span>miles</span></div></Field>
+            <Field label="Common trip">
+              <select name="template" defaultValue="Medical appointment round trip">
+                <option>Medical appointment round trip</option>
+                <option>Grocery store round trip</option>
+                <option>Pharmacy round trip</option>
+                <option>Family errand</option>
+                <option>Caregiving trip</option>
+              </select>
+            </Field>
+            <Field label="Custom destination or purpose">
+              <input name="destination" maxLength={100} placeholder="Optional custom description" />
+            </Field>
+            <Field label="Trip distance" hint="Enter distance directly, or use the odometer readings below.">
+              <div className="input-suffix"><input name="miles" type="number" min="0.1" max="5000" step="0.1" placeholder="0.0" /><span>miles</span></div>
+            </Field>
+            <div className="field-grid">
+              <Field label="Starting odometer">
+                <input name="odometerStart" type="number" min="0" max="9999999" step="0.1" placeholder="48,211.3" />
+              </Field>
+              <Field label="Ending odometer">
+                <input name="odometerEnd" type="number" min="0" max="9999999" step="0.1" placeholder="48,229.7" />
+              </Field>
+            </div>
             <Field label="Date"><input name="date" type="date" defaultValue={new Date().toISOString().slice(0, 10)} required /></Field>
+            <Field label="Optional note">
+              <textarea name="notes" rows={2} maxLength={500} placeholder="Parking, tolls, or trip context" />
+            </Field>
             <button className="button button--primary button--full" type="submit">Save mileage <ArrowRight size={18} /></button>
           </form>
         ) : null}
@@ -1979,32 +2512,59 @@ function ActionSheet({
         {sheet === "voice" ? (
           <form className="sheet-body" onSubmit={async (event) => {
             event.preventDefault();
-            const text = voiceText.trim();
-            if (!text) return;
-            const minutesMatch = text.match(/(\d+)\s*(?:minutes?|mins?)/i);
-            const hoursMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)/i);
-            const milesMatch = text.match(/(\d+(?:\.\d+)?)\s*miles?/i);
-            const minutes = Number(minutesMatch?.[1] ?? 0) + Math.round(Number(hoursMatch?.[1] ?? 0) * 60);
-            await addItem({
-              kind: milesMatch ? "Mileage" : "Care session",
-              title: text.slice(0, 70),
-              detail: `${minutes ? formatDuration(minutes) : "Voice note"} · AI-assisted entry`,
-              durationMinutes: minutes || undefined,
-              miles: milesMatch ? Number(milesMatch[1]) : undefined,
-              person: profileName,
-              status: "complete",
-            });
+            if (!voiceRecords.length) return;
+            await addItems(
+              voiceRecords.map((record) => ({
+                ...record,
+                person: recordPersonName,
+                status: "complete",
+              })),
+            );
           }}>
             <div className={listening ? "voice-orb voice-orb--listening" : "voice-orb"}>
               <button type="button" onClick={startVoiceCapture} aria-label={listening ? "Listening" : "Start voice capture"}>
                 <Mic2 size={28} />
               </button>
               <strong>{listening ? "Listening…" : "Tap to speak"}</strong>
-              <span>Try: “I took Mom shopping for 45 minutes and drove 12 miles.”</span>
+              <span>Try: “I took Mom to the cardiologist, drove 24 miles, and paid $18 for parking.”</span>
             </div>
             <Field label="Your update"><textarea value={voiceText} onChange={(event) => setVoiceText(event.target.value)} rows={5} maxLength={1000} placeholder="Your spoken update will appear here. You can edit it before saving." required /></Field>
-            <div className="review-note"><Sparkles size={16} /><span>TendTally will organize the time, mileage, and activity it can identify.</span></div>
-            <button className="button button--primary button--full" type="submit" disabled={!voiceText.trim()}>Review and save <ArrowRight size={18} /></button>
+            {voiceText.trim() ? (
+              <div className="voice-preview" aria-live="polite">
+                <div className="voice-preview__heading">
+                  <Sparkles size={17} />
+                  <strong>
+                    {voiceRecords.length} {voiceRecords.length === 1 ? "record" : "records"} ready
+                  </strong>
+                </div>
+                {voiceRecords.map((record, index) => {
+                  const Icon = itemIcon(record.kind);
+                  const value =
+                    record.amount !== undefined
+                      ? currency.format(record.amount)
+                      : record.miles !== undefined
+                        ? `${record.miles.toFixed(1)} mi`
+                        : record.durationMinutes
+                          ? formatDuration(record.durationMinutes)
+                          : "Review";
+                  return (
+                    <div className="voice-preview__record" key={`${record.kind}-${index}`}>
+                      <span><Icon size={16} /></span>
+                      <div>
+                        <strong>{record.title}</strong>
+                        <small>{record.kind}</small>
+                      </div>
+                      <strong>{value}</strong>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="review-note"><Sparkles size={16} /><span>TendTally can organize time, mileage, and an expense from one update.</span></div>
+            )}
+            <button className="button button--primary button--full" type="submit" disabled={!voiceRecords.length || busy}>
+              Save {voiceRecords.length || ""} {voiceRecords.length === 1 ? "record" : "records"} <ArrowRight size={18} />
+            </button>
           </form>
         ) : null}
 
@@ -2024,7 +2584,7 @@ function ActionSheet({
               detail: `Requested for ${date || "upcoming date"}${time ? ` at ${time}` : ""} · Sent to family`,
               requestedFor,
               notes,
-              person: profileName,
+              person: recordPersonName,
               status: "open",
             });
           }}>
@@ -2133,11 +2693,16 @@ function ActionSheet({
               const person = String(data.get("person") ?? profileName);
               const amount = Number(data.get("amount") ?? 0);
               const recordDate = String(data.get("date") ?? "");
+              const contributionType = String(
+                data.get("contributionType") ?? "Family contribution",
+              );
               const note = String(data.get("note") ?? "").trim();
               await addItem({
                 kind: "Contribution",
                 title: `${person} contributed`,
-                detail: note || "Family contribution",
+                detail: note
+                  ? `${contributionType} · ${note}`
+                  : contributionType,
                 amount,
                 recordDate,
                 person,
@@ -2169,8 +2734,16 @@ function ActionSheet({
                 <input name="date" type="date" defaultValue={new Date().toISOString().slice(0, 10)} required />
               </Field>
             </div>
+            <Field label="Contribution type">
+              <select name="contributionType" defaultValue="Reimbursement">
+                <option>Reimbursement</option>
+                <option>Shared family contribution</option>
+                <option>Direct care purchase</option>
+                <option>Other support</option>
+              </select>
+            </Field>
             <Field label="What was it for?">
-              <input name="note" maxLength={500} placeholder="July groceries or shared care costs" />
+              <input name="note" maxLength={500} placeholder="Groceries, respite care, or shared costs" />
             </Field>
             <button className="button button--primary button--full" type="submit" disabled={busy}>
               {busy ? <LoaderCircle className="spin" size={18} /> : <HandCoins size={18} />}
@@ -2236,11 +2809,40 @@ export function TendTallyApp() {
 
   useEffect(() => {
     if (!mobileMenu) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMobileMenu(false);
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const focusFrame = window.requestAnimationFrame(() => {
+      document
+        .querySelector<HTMLElement>(".mobile-drawer--open button")
+        ?.focus();
+    });
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMobileMenu(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          ".mobile-drawer--open button:not(:disabled), .mobile-drawer--open a[href]",
+        ),
+      );
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
-    document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      window.cancelAnimationFrame(focusFrame);
+      document.removeEventListener("keydown", handleKey);
+      previouslyFocused?.focus();
+    };
   }, [mobileMenu]);
 
   useEffect(() => {
@@ -2338,19 +2940,43 @@ export function TendTallyApp() {
     if (!client) throw new Error("The TendTally beta database is not configured.");
 
     if (item.kind === "Care session" || item.kind === "Mileage") {
-      const startedAt = item.recordDate
-        ? new Date(`${item.recordDate}T12:00:00`).toISOString()
-        : new Date().toISOString();
+      const startedAt =
+        item.startedAt ??
+        (item.recordDate
+          ? new Date(`${item.recordDate}T12:00:00`).toISOString()
+          : new Date().toISOString());
       const { error } = await client.from("activities").insert({
         circle_id: workspace.circleId,
         recipient_id: workspace.recipientId,
         created_by: session.user.id,
         activity_type: item.title,
         started_at: startedAt,
+        ended_at: item.endedAt ?? null,
         duration_minutes: item.durationMinutes ?? null,
         miles: item.miles ?? null,
+        odometer_start: item.odometerStart ?? null,
+        odometer_end: item.odometerEnd ?? null,
         notes: item.notes || item.detail,
-        source: item.detail.includes("AI-assisted") ? "voice" : "manual",
+        source: item.source ?? "manual",
+      });
+      if (error) throw error;
+      return;
+    }
+
+    if (item.kind === "Expense") {
+      const { error } = await client.from("expenses").insert({
+        circle_id: workspace.circleId,
+        recipient_id: workspace.recipientId,
+        created_by: session.user.id,
+        merchant: item.title,
+        expense_date:
+          item.recordDate || new Date().toISOString().slice(0, 10),
+        amount: item.amount ?? 0,
+        category: item.category ?? "Other",
+        paid_by: session.user.id,
+        notes: item.notes || item.detail,
+        receipt_path: null,
+        status: item.expenseStatus ?? "unreimbursed",
       });
       if (error) throw error;
       return;
@@ -2517,8 +3143,7 @@ export function TendTallyApp() {
           if (item.kind === "Expense" && item.amount) {
             setMembers((currentMembers) =>
               currentMembers.map((member) =>
-                member.name === profileName ||
-                (isDemo && member.name === "Angela")
+                member.name === item.person
                   ? {
                       ...member,
                       contributed: member.contributed + (item.amount ?? 0),
@@ -2545,8 +3170,10 @@ export function TendTallyApp() {
         isDemo={isDemo}
         circleId={workspace?.circleId ?? null}
         recipientId={workspace?.recipientId ?? null}
+        recipientName={recipientName}
         profileName={profileName}
         members={members}
+        timeline={timeline}
       />
     </div>
   );

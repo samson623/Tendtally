@@ -81,6 +81,8 @@ test("ships the local OCR runtime and guarded database schema", async () => {
   }
 
   assert.match(schema, /public\.accept_circle_invitation/);
+  assert.match(schema, /odometer_start numeric/);
+  assert.match(schema, /private\.user_is_circle_member/);
   assert.match(schema, /public = false/);
   assert.doesNotMatch(client, /service[_-]?role/i);
   assert.match(app, /image\/jpeg/);
@@ -103,4 +105,28 @@ test("receipt parser distinguishes TOTAL from SUBTOTAL", async () => {
   assert.equal(receipt.total, "84.26");
   assert.equal(receipt.category, "Groceries");
   assert.equal(receipt.confidence, 92);
+});
+
+test("voice parser creates time, mileage, and expense records from one update", async () => {
+  const { parseVoiceEntry } = await import("../lib/voice-ai.ts");
+  const records = parseVoiceEntry(
+    "I took Mom to the cardiologist today. We left at 9:30, got back at 12:15, drove 24 miles and I paid $18 for parking.",
+    new Date("2026-07-27T12:00:00-05:00"),
+  );
+
+  assert.deepEqual(
+    records.map((record) => record.kind),
+    ["Care session", "Mileage", "Expense"],
+  );
+  assert.equal(records[0].title, "Appointment");
+  assert.equal(records[0].durationMinutes, 165);
+  assert.equal(
+    new Date(records[0].endedAt).getTime() -
+      new Date(records[0].startedAt).getTime(),
+    165 * 60_000,
+  );
+  assert.equal(records[1].miles, 24);
+  assert.equal(records[2].amount, 18);
+  assert.equal(records[2].category, "Parking & tolls");
+  assert.equal(records[2].recordDate, "2026-07-27");
 });

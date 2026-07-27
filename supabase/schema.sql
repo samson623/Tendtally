@@ -52,6 +52,8 @@ create table if not exists public.activities (
   ended_at timestamptz,
   duration_minutes integer,
   miles numeric(8, 2),
+  odometer_start numeric(10, 1),
+  odometer_end numeric(10, 1),
   notes text,
   source text not null default 'manual',
   created_at timestamptz not null default now(),
@@ -59,6 +61,15 @@ create table if not exists public.activities (
   constraint activities_type_length check (char_length(activity_type) between 1 and 80),
   constraint activities_duration_valid check (duration_minutes is null or duration_minutes between 1 and 1440),
   constraint activities_miles_valid check (miles is null or miles between 0 and 5000),
+  constraint activities_odometer_pair check (
+    (odometer_start is null and odometer_end is null)
+    or (
+      odometer_start is not null
+      and odometer_end is not null
+      and odometer_start >= 0
+      and odometer_end >= odometer_start
+    )
+  ),
   constraint activities_notes_length check (notes is null or char_length(notes) <= 1000),
   constraint activities_source check (source in ('manual', 'timer', 'voice'))
 );
@@ -175,6 +186,24 @@ as $$
     );
 $$;
 
+create or replace function private.user_is_circle_member(
+  target_circle_id uuid,
+  target_user_id uuid
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.circle_members
+    where circle_id = target_circle_id
+      and user_id = target_user_id
+  );
+$$;
+
 create or replace function private.owns_circle(target_circle_id uuid)
 returns boolean
 language sql
@@ -194,9 +223,11 @@ $$;
 
 revoke all on function private.is_circle_member(uuid) from public;
 revoke all on function private.can_contribute(uuid) from public;
+revoke all on function private.user_is_circle_member(uuid, uuid) from public;
 revoke all on function private.owns_circle(uuid) from public;
 grant execute on function private.is_circle_member(uuid) to authenticated;
 grant execute on function private.can_contribute(uuid) to authenticated;
+grant execute on function private.user_is_circle_member(uuid, uuid) to authenticated;
 grant execute on function private.owns_circle(uuid) to authenticated;
 
 create or replace function private.shares_circle_with_user(target_user_id uuid)
@@ -466,7 +497,14 @@ using (private.is_circle_member(circle_id));
 
 create policy "contributors_insert_expenses"
 on public.expenses for insert to authenticated
-with check (private.can_contribute(circle_id) and created_by = (select auth.uid()));
+with check (
+  private.can_contribute(circle_id)
+  and created_by = (select auth.uid())
+  and (
+    paid_by is null
+    or private.user_is_circle_member(circle_id, paid_by)
+  )
+);
 
 create policy "creators_or_owners_update_expenses"
 on public.expenses for update to authenticated
@@ -474,6 +512,10 @@ using (created_by = (select auth.uid()) or private.owns_circle(circle_id))
 with check (
   private.can_contribute(circle_id)
   and (created_by = (select auth.uid()) or private.owns_circle(circle_id))
+  and (
+    paid_by is null
+    or private.user_is_circle_member(circle_id, paid_by)
+  )
 );
 
 create policy "creators_or_owners_delete_expenses"
@@ -486,12 +528,25 @@ using (private.is_circle_member(circle_id));
 
 create policy "contributors_insert_contributions"
 on public.contributions for insert to authenticated
-with check (private.can_contribute(circle_id) and recorded_by = (select auth.uid()));
+with check (
+  private.can_contribute(circle_id)
+  and recorded_by = (select auth.uid())
+  and (
+    contributor_id is null
+    or private.user_is_circle_member(circle_id, contributor_id)
+  )
+);
 
 create policy "recorders_or_owners_update_contributions"
 on public.contributions for update to authenticated
 using (recorded_by = (select auth.uid()) or private.owns_circle(circle_id))
-with check (recorded_by = (select auth.uid()) or private.owns_circle(circle_id));
+with check (
+  (recorded_by = (select auth.uid()) or private.owns_circle(circle_id))
+  and (
+    contributor_id is null
+    or private.user_is_circle_member(circle_id, contributor_id)
+  )
+);
 
 create policy "recorders_or_owners_delete_contributions"
 on public.contributions for delete to authenticated

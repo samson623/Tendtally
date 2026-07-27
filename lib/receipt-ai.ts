@@ -8,10 +8,18 @@ export type ReceiptExtraction = {
 };
 
 const categoryMatchers: Array<[string, RegExp]> = [
+  [
+    "Medication & equipment",
+    /\b(pharmacy|cvs|walgreens|rite aid|prescription|medical equipment|wheelchair|walker)\b/i,
+  ],
+  ["Parking & tolls", /\b(parking|garage|toll|meter)\b/i],
+  ["Paid respite care", /\b(respite|home care|caregiver service)\b/i],
+  ["Home modification", /\b(ramp|grab bar|accessible|contractor)\b/i],
+  ["Utilities", /\b(electric|electricity|water bill|utility|utilities|gas bill)\b/i],
   ["Groceries", /\b(grocery|market|foods?|walmart|target|kroger|aldi|costco)\b/i],
-  ["Transportation", /\b(parking|garage|uber|lyft|fuel|gas|shell|exxon)\b/i],
-  ["Personal care", /\b(pharmacy|cvs|walgreens|rite aid|personal care)\b/i],
-  ["Household", /\b(hardware|home depot|lowe'?s|household|utility)\b/i],
+  ["Transportation", /\b(uber|lyft|fuel|gasoline|shell|exxon)\b/i],
+  ["Personal care", /\b(personal care|incontinence|toiletries)\b/i],
+  ["Household", /\b(hardware|home depot|lowe'?s|household)\b/i],
   ["Meals", /\b(cafe|restaurant|diner|grill|kitchen|coffee)\b/i],
 ];
 

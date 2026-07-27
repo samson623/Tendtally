@@ -17,9 +17,17 @@ export type TimelineItem = {
   amount?: number;
   durationMinutes?: number;
   miles?: number;
+  odometerStart?: number;
+  odometerEnd?: number;
   recordDate?: string;
+  startedAt?: string;
+  endedAt?: string;
   requestedFor?: string;
   notes?: string;
+  category?: string;
+  receiptAttached?: boolean;
+  expenseStatus?: "unreimbursed" | "partially_reimbursed" | "settled";
+  source?: "manual" | "timer" | "voice";
   person?: string;
   status?: "complete" | "open" | "pending";
 };
@@ -65,9 +73,12 @@ type ActivityRow = {
   activity_type: string;
   duration_minutes: number | null;
   miles: number | string | null;
+  odometer_start: number | string | null;
+  odometer_end: number | string | null;
   source: string;
   created_by: string;
   started_at: string;
+  ended_at: string | null;
   created_at: string;
 };
 
@@ -77,6 +88,7 @@ type ExpenseRow = {
   amount: number | string;
   category: string;
   receipt_path: string | null;
+  status: "unreimbursed" | "partially_reimbursed" | "settled";
   created_by: string;
   paid_by: string | null;
   expense_date: string;
@@ -154,6 +166,13 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
   const client = requireClient();
   const circle = await firstCircle(client);
   if (!circle) return null;
+  const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  const monthStartIso = monthStart.toISOString();
+  const nextMonthIso = nextMonth.toISOString();
+  const monthStartDate = monthStartIso.slice(0, 10);
+  const nextMonthDate = nextMonthIso.slice(0, 10);
 
   const [
     profileResult,
@@ -184,17 +203,21 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
     client
       .from("activities")
       .select(
-        "id,activity_type,duration_minutes,miles,source,created_by,started_at,created_at",
+        "id,activity_type,duration_minutes,miles,odometer_start,odometer_end,source,created_by,started_at,ended_at,created_at",
       )
       .eq("circle_id", circle.id)
+      .gte("started_at", monthStartIso)
+      .lt("started_at", nextMonthIso)
       .order("started_at", { ascending: false })
       .limit(250),
     client
       .from("expenses")
       .select(
-        "id,merchant,amount,category,receipt_path,created_by,paid_by,expense_date,created_at",
+        "id,merchant,amount,category,receipt_path,status,created_by,paid_by,expense_date,created_at",
       )
       .eq("circle_id", circle.id)
+      .gte("expense_date", monthStartDate)
+      .lt("expense_date", nextMonthDate)
       .order("expense_date", { ascending: false })
       .limit(250),
     client
@@ -203,12 +226,16 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
         "id,amount,note,contributor_id,contribution_date,created_at",
       )
       .eq("circle_id", circle.id)
+      .gte("contribution_date", monthStartDate)
+      .lt("contribution_date", nextMonthDate)
       .order("contribution_date", { ascending: false })
       .limit(250),
     client
       .from("help_requests")
       .select("id,task,requested_for,created_by,status,created_at")
       .eq("circle_id", circle.id)
+      .gte("created_at", monthStartIso)
+      .lt("created_at", nextMonthIso)
       .order("created_at", { ascending: false })
       .limit(250),
   ]);
@@ -282,9 +309,20 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
         Number(activity.miles ?? 0) > 0 && !activity.duration_minutes;
       const duration = activity.duration_minutes ?? undefined;
       const miles = activity.miles === null ? undefined : Number(activity.miles);
+      const odometerStart =
+        activity.odometer_start === null
+          ? undefined
+          : Number(activity.odometer_start);
+      const odometerEnd =
+        activity.odometer_end === null
+          ? undefined
+          : Number(activity.odometer_end);
       const details = [
         duration ? `${duration} minutes` : "",
         miles ? `${miles.toFixed(1)} miles` : "",
+        odometerStart !== undefined && odometerEnd !== undefined
+          ? `Odometer ${odometerStart.toFixed(1)}–${odometerEnd.toFixed(1)}`
+          : "",
         activity.source === "voice" ? "AI-assisted entry" : "",
       ].filter(Boolean);
       return {
@@ -295,6 +333,17 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
         time: displayTime(activity.started_at),
         durationMinutes: duration,
         miles,
+        odometerStart,
+        odometerEnd,
+        recordDate: activity.started_at.slice(0, 10),
+        startedAt: activity.started_at,
+        endedAt: activity.ended_at ?? undefined,
+        source:
+          activity.source === "voice"
+            ? ("voice" as const)
+            : activity.source === "timer"
+              ? ("timer" as const)
+              : ("manual" as const),
         person: names.get(activity.created_by) ?? "Family member",
         status: "complete" as const,
         sortDate: activity.started_at,
@@ -307,6 +356,10 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
       detail: `${expense.category}${expense.receipt_path ? " · Receipt attached" : ""}`,
       time: displayTime(expense.created_at),
       amount: Number(expense.amount),
+      recordDate: expense.expense_date,
+      category: expense.category,
+      receiptAttached: Boolean(expense.receipt_path),
+      expenseStatus: expense.status,
       person: names.get(expense.paid_by ?? expense.created_by) ?? "Family member",
       status: "complete" as const,
       sortDate: expense.created_at,
@@ -318,6 +371,7 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
       detail: contribution.note || "Family contribution",
       time: displayTime(contribution.created_at),
       amount: Number(contribution.amount),
+      recordDate: contribution.contribution_date,
       person: names.get(contribution.contributor_id ?? "") ?? "Family member",
       status: "complete" as const,
       sortDate: contribution.created_at,
