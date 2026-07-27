@@ -87,6 +87,7 @@ create table if not exists public.expenses (
   receipt_path text,
   notes text,
   status text not null default 'unreimbursed',
+  reimbursed_amount numeric(12, 2) not null default 0,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint expenses_merchant_length check (char_length(merchant) between 1 and 80),
@@ -94,7 +95,16 @@ create table if not exists public.expenses (
   constraint expenses_category_length check (char_length(category) between 1 and 60),
   constraint expenses_receipt_path_length check (receipt_path is null or char_length(receipt_path) <= 500),
   constraint expenses_notes_length check (notes is null or char_length(notes) <= 1000),
-  constraint expenses_status check (status in ('unreimbursed', 'partially_reimbursed', 'settled'))
+  constraint expenses_status check (status in ('unreimbursed', 'partially_reimbursed', 'settled')),
+  constraint expenses_reimbursement_valid check (
+    reimbursed_amount >= 0
+    and reimbursed_amount <= amount
+    and (
+      (status = 'unreimbursed' and reimbursed_amount = 0)
+      or (status = 'partially_reimbursed' and reimbursed_amount > 0 and reimbursed_amount < amount)
+      or (status = 'settled' and reimbursed_amount = amount)
+    )
+  )
 );
 
 create table if not exists public.contributions (
@@ -389,6 +399,36 @@ $$;
 revoke all on function public.accept_circle_invitation(text) from public;
 grant execute on function public.accept_circle_invitation(text) to authenticated;
 
+create or replace function public.service_delete_account_data(target_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if target_user_id is null then
+    raise exception 'A user ID is required';
+  end if;
+
+  -- The delete-account Edge Function removes private Storage objects first.
+  -- Owned circles are then deleted as a unit so dependent records cascade.
+  delete from public.care_circles
+  where owner_id = target_user_id;
+
+  -- Remove records the user authored inside circles owned by other people.
+  delete from public.circle_invitations where invited_by = target_user_id;
+  delete from public.activities where created_by = target_user_id;
+  delete from public.expenses where created_by = target_user_id;
+  delete from public.contributions where recorded_by = target_user_id;
+  delete from public.help_requests where created_by = target_user_id;
+  delete from public.care_recipients where created_by = target_user_id;
+end;
+$$;
+
+revoke all on function public.service_delete_account_data(uuid) from public;
+revoke all on function public.service_delete_account_data(uuid) from authenticated;
+grant execute on function public.service_delete_account_data(uuid) to service_role;
+
 alter table public.profiles enable row level security;
 alter table public.care_circles enable row level security;
 alter table public.circle_members enable row level security;
@@ -560,10 +600,10 @@ create policy "contributors_insert_help_requests"
 on public.help_requests for insert to authenticated
 with check (private.can_contribute(circle_id) and created_by = (select auth.uid()));
 
-create policy "members_update_help_requests"
+create policy "creators_or_owners_update_help_requests"
 on public.help_requests for update to authenticated
-using (private.is_circle_member(circle_id))
-with check (private.is_circle_member(circle_id));
+using (created_by = (select auth.uid()) or private.owns_circle(circle_id))
+with check (created_by = (select auth.uid()) or private.owns_circle(circle_id));
 
 create policy "creators_or_owners_delete_help_requests"
 on public.help_requests for delete to authenticated

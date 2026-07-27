@@ -9,6 +9,25 @@ export function isSupabaseConfigured() {
   );
 }
 
+export function isTrustedSupabaseUrl(candidate: string) {
+  const configuredUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!configuredUrl) return false;
+
+  try {
+    const expected = new URL(configuredUrl);
+    const received = new URL(candidate);
+    return (
+      received.origin === expected.origin &&
+      received.protocol === expected.protocol &&
+      (received.protocol === "https:" ||
+        expected.hostname === "localhost" ||
+        expected.hostname === "127.0.0.1")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function getSupabaseBrowserClient(): SupabaseClient | null {
   if (browserClient !== undefined) return browserClient;
 

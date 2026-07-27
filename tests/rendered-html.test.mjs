@@ -57,10 +57,18 @@ test("ships the local OCR runtime and guarded database schema", async () => {
     requiredAssets.map((asset) => access(new URL(asset, import.meta.url))),
   );
 
-  const [schema, client, app] = await Promise.all([
+  const [schema, client, app, accountFunction, dataLayer] = await Promise.all([
     readFile(new URL("../supabase/schema.sql", import.meta.url), "utf8"),
     readFile(new URL("../lib/supabase.ts", import.meta.url), "utf8"),
     readFile(new URL("../app/tendtally-app.tsx", import.meta.url), "utf8"),
+    readFile(
+      new URL(
+        "../supabase/functions/delete-account/index.ts",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+    readFile(new URL("../lib/tendtally-data.ts", import.meta.url), "utf8"),
   ]);
 
   for (const table of [
@@ -82,11 +90,30 @@ test("ships the local OCR runtime and guarded database schema", async () => {
 
   assert.match(schema, /public\.accept_circle_invitation/);
   assert.match(schema, /odometer_start numeric/);
+  assert.match(schema, /reimbursed_amount numeric/);
+  assert.match(schema, /expenses_reimbursement_valid/);
   assert.match(schema, /private\.user_is_circle_member/);
+  assert.match(schema, /public\.service_delete_account_data/);
+  assert.match(
+    schema,
+    /grant execute on function public\.service_delete_account_data\(uuid\) to service_role/i,
+  );
   assert.match(schema, /public = false/);
   assert.doesNotMatch(client, /service[_-]?role/i);
+  assert.doesNotMatch(dataLayer, /SUPABASE_SERVICE_ROLE_KEY/);
   assert.match(app, /image\/jpeg/);
   assert.match(app, /10 \* 1024 \* 1024/);
+  assert.match(app, /Save changes/);
+  assert.match(app, /View private receipt/);
+  assert.match(app, /Delete my account/);
+  assert.match(dataLayer, /exportWorkspaceData/);
+  assert.match(accountFunction, /admin\.storage/);
+  assert.match(accountFunction, /Origin not allowed/);
+  assert.match(accountFunction, /folderOffset/);
+  assert.match(accountFunction, /service_delete_account_data/);
+  assert.match(accountFunction, /admin\.auth\.admin\.deleteUser/);
+  assert.match(client, /isTrustedSupabaseUrl/);
+  assert.match(app, /The receipt link could not be verified/);
 });
 
 test("receipt parser distinguishes TOTAL from SUBTOTAL", async () => {

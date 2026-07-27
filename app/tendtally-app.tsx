@@ -15,6 +15,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileImage,
   FileText,
   HandCoins,
   HeartHandshake,
@@ -25,6 +26,7 @@ import {
   Menu,
   Mic2,
   MoreHorizontal,
+  Pencil,
   Play,
   Plus,
   Receipt,
@@ -35,6 +37,7 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Trash2,
   Upload,
   UserPlus,
   UsersRound,
@@ -47,11 +50,14 @@ import { parseVoiceEntry } from "@/lib/voice-ai";
 import {
   getSupabaseBrowserClient,
   isSupabaseConfigured,
+  isTrustedSupabaseUrl,
 } from "@/lib/supabase";
 import {
   acceptInvitation,
   createInvitation,
   createWorkspace,
+  deleteCurrentAccount,
+  exportWorkspaceData,
   loadWorkspace,
   type ActivityKind,
   type Member,
@@ -83,6 +89,7 @@ const seededTimeline: TimelineItem[] = [
     category: "Groceries",
     receiptAttached: true,
     expenseStatus: "unreimbursed",
+    reimbursedAmount: 0,
     person: "Angela",
     status: "complete",
   },
@@ -280,6 +287,24 @@ function expenseStatusLabel(item: TimelineItem) {
   return "Unreimbursed";
 }
 
+function remainingExpense(item: TimelineItem) {
+  if (item.kind !== "Expense" || item.expenseStatus === "settled") return 0;
+  return Math.max(
+    (item.amount ?? 0) - (item.reimbursedAmount ?? 0),
+    0,
+  );
+}
+
+function unsettledTotal(timeline: TimelineItem[], isDemo: boolean) {
+  const demoBaseUnsettled = isDemo ? 252.46 : 0;
+  return (
+    demoBaseUnsettled +
+    timeline
+      .filter((item) => item.kind === "Expense")
+      .reduce((sum, item) => sum + remainingExpense(item), 0)
+  );
+}
+
 function Brand({ compact = false }: { compact?: boolean }) {
   return (
     <div className={`brand ${compact ? "brand--compact" : ""}`}>
@@ -323,6 +348,8 @@ function LegalDialog({
 
   useEffect(() => {
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const focusFrame = window.requestAnimationFrame(() => {
       dialogRef.current?.querySelector<HTMLElement>("button")?.focus();
     });
@@ -352,6 +379,7 @@ function LegalDialog({
     return () => {
       window.cancelAnimationFrame(focusFrame);
       document.removeEventListener("keydown", handleKey);
+      document.body.style.overflow = previousOverflow;
       previouslyFocused?.focus();
     };
   }, [onClose]);
@@ -1050,6 +1078,7 @@ function Overview({
   members,
   onOpenSheet,
   onNavigate,
+  onSelect,
   profileName,
   isDemo,
 }: {
@@ -1057,6 +1086,7 @@ function Overview({
   members: Member[];
   onOpenSheet: (sheet: Sheet) => void;
   onNavigate: (view: View) => void;
+  onSelect: (item: TimelineItem) => void;
   profileName: string;
   isDemo: boolean;
 }) {
@@ -1071,12 +1101,6 @@ function Overview({
     timeline
       .filter((item) => item.kind === "Expense")
       .reduce((sum, item) => sum + (item.amount ?? 0), 0);
-  const contributions =
-    (isDemo ? 150 - 75 : 0) +
-    timeline
-      .filter((item) => item.kind === "Contribution")
-      .reduce((sum, item) => sum + (item.amount ?? 0), 0);
-
   return (
     <div className="page page--overview">
       <section className="welcome-row stagger-in">
@@ -1126,7 +1150,7 @@ function Overview({
           <div className="metric metric--accent">
             <span className="metric__icon"><HandCoins size={19} /></span>
             <div>
-              <strong>{currency.format(Math.max(expenses - contributions, 0))}</strong>
+              <strong>{currency.format(unsettledTotal(timeline, isDemo))}</strong>
               <span>unreimbursed</span>
             </div>
           </div>
@@ -1185,7 +1209,7 @@ function Overview({
               See all <ArrowRight size={16} />
             </button>
           </div>
-          <TimelineList items={timeline.slice(0, 5)} />
+          <TimelineList items={timeline.slice(0, 5)} onSelect={onSelect} />
         </section>
 
         <section className="family-snapshot stagger-in" aria-labelledby="family-contributions">
@@ -1228,7 +1252,13 @@ function Overview({
   );
 }
 
-function TimelineList({ items }: { items: TimelineItem[] }) {
+function TimelineList({
+  items,
+  onSelect,
+}: {
+  items: TimelineItem[];
+  onSelect?: (item: TimelineItem) => void;
+}) {
   if (!items.length) {
     return (
       <div className="empty-state">
@@ -1257,6 +1287,16 @@ function TimelineList({ items }: { items: TimelineItem[] }) {
               {item.durationMinutes ? <strong>{formatDuration(item.durationMinutes)}</strong> : null}
               {item.miles ? <strong>{item.miles.toFixed(1)} mi</strong> : null}
               {item.status === "open" ? <span className="status status--open">Open</span> : null}
+              {onSelect ? (
+                <button
+                  className="icon-button icon-button--small"
+                  type="button"
+                  onClick={() => onSelect(item)}
+                  aria-label={`Review ${item.title}`}
+                >
+                  <MoreHorizontal size={18} />
+                </button>
+              ) : null}
             </div>
           </article>
         );
@@ -1268,9 +1308,11 @@ function TimelineList({ items }: { items: TimelineItem[] }) {
 function CareLog({
   timeline,
   onAdd,
+  onSelect,
 }: {
   timeline: TimelineItem[];
   onAdd: () => void;
+  onSelect: (item: TimelineItem) => void;
 }) {
   const [query, setQuery] = useState("");
   const filtered = timeline.filter((item) =>
@@ -1304,7 +1346,7 @@ function CareLog({
           <span>Today</span>
           <small>{currentDateLabel}</small>
         </div>
-        <TimelineList items={filtered} />
+        <TimelineList items={filtered} onSelect={onSelect} />
       </section>
     </div>
   );
@@ -1313,10 +1355,12 @@ function CareLog({
 function Expenses({
   timeline,
   onScan,
+  onSelect,
   isDemo,
 }: {
   timeline: TimelineItem[];
   onScan: () => void;
+  onSelect: (item: TimelineItem) => void;
   isDemo: boolean;
 }) {
   const expenses = timeline.filter((item) => item.kind === "Expense");
@@ -1340,7 +1384,7 @@ function Expenses({
       <div className="expense-summary">
         <div><span>Personal spending</span><strong>{currency.format(total)}</strong></div>
         <div><span>Family reimbursements</span><strong>{currency.format(reimbursements)}</strong></div>
-        <div className="expense-summary__accent"><span>Still unreimbursed</span><strong>{currency.format(Math.max(total - reimbursements, 0))}</strong></div>
+        <div className="expense-summary__accent"><span>Still unreimbursed</span><strong>{currency.format(unsettledTotal(timeline, isDemo))}</strong></div>
       </div>
       <div className="table-shell">
         <div className="table-heading">
@@ -1349,14 +1393,9 @@ function Expenses({
         </div>
         <div className="expense-table">
           <div className="expense-table__head">
-            <span>Purchase</span><span>Paid by</span><span>Status</span><span>Amount</span>
+            <span>Purchase</span><span>Paid by</span><span>Status</span><span>Amount</span><span className="sr-only">Actions</span>
           </div>
-          {(expenses.length
-            ? expenses
-            : isDemo
-              ? seededTimeline.filter((item) => item.kind === "Expense")
-              : []
-          ).map((item) => (
+          {expenses.map((item) => (
             <div className="expense-table__row" key={item.id}>
               <span className="expense-table__purchase">
                 <span className="receipt-thumb"><Receipt size={17} /></span>
@@ -1375,13 +1414,21 @@ function Expenses({
                 </span>
               </span>
               <strong>{currency.format(item.amount ?? 0)}</strong>
+              <button
+                className="icon-button icon-button--small"
+                type="button"
+                onClick={() => onSelect(item)}
+                aria-label={`Review ${item.title}`}
+              >
+                <MoreHorizontal size={18} />
+              </button>
             </div>
           ))}
-          {!expenses.length && !isDemo ? (
+          {!expenses.length ? (
             <div className="empty-state">
               <Receipt size={28} />
-              <strong>No expenses yet</strong>
-              <span>Your first confirmed receipt will appear here.</span>
+              <strong>No recent expenses</strong>
+              <span>Your next confirmed receipt will appear here.</span>
             </div>
           ) : null}
         </div>
@@ -1453,10 +1500,7 @@ function Family({
     timeline
       .filter((item) => item.kind === "Contribution")
       .reduce((sum, item) => sum + (item.amount ?? 0), 0);
-  const unsettledBalance = Math.max(
-    documentedSpending - familyReimbursements,
-    0,
-  );
+  const unsettledBalance = unsettledTotal(timeline, isDemo);
 
   return (
     <div className="page">
@@ -1621,7 +1665,7 @@ function Reports({
   const openRequestCount = timeline.filter(
     (item) => item.kind === "Help request" && item.status === "open",
   ).length;
-  const outstanding = Math.max(totalExpenses - totalContributions, 0);
+  const outstanding = unsettledTotal(timeline, isDemo);
 
   async function shareReport() {
     const text = [
@@ -1666,6 +1710,8 @@ function Reports({
         "Category",
         "Date",
         "Amount",
+        "Reimbursed",
+        "Outstanding",
         "Miles",
         "Duration",
         "Person",
@@ -1679,6 +1725,12 @@ function Reports({
         item.category ?? "",
         item.recordDate ?? item.time,
         item.amount?.toFixed(2) ?? "",
+        item.kind === "Expense"
+          ? (item.reimbursedAmount ?? 0).toFixed(2)
+          : "",
+        item.kind === "Expense"
+          ? remainingExpense(item).toFixed(2)
+          : "",
         item.miles?.toString() ?? "",
         item.durationMinutes?.toString() ?? "",
         item.person ?? "",
@@ -1839,11 +1891,458 @@ function PageTitle({
   );
 }
 
+function RecordSheet({
+  item,
+  canManage,
+  members,
+  onClose,
+  onSave,
+  onDelete,
+  onViewReceipt,
+}: {
+  item: TimelineItem | null;
+  canManage: boolean;
+  members: Member[];
+  onClose: () => void;
+  onSave: (
+    item: TimelineItem,
+    nextItem: TimelineItem,
+  ) => Promise<void>;
+  onDelete: (item: TimelineItem) => Promise<void>;
+  onViewReceipt: (item: TimelineItem) => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [expenseStatusDraft, setExpenseStatusDraft] = useState<
+    NonNullable<TimelineItem["expenseStatus"]>
+  >(item?.expenseStatus ?? "unreimbursed");
+
+  useEffect(() => {
+    if (!item) return;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const focusFrame = window.requestAnimationFrame(() => {
+      document
+        .querySelector<HTMLElement>(".record-sheet button, .record-sheet input")
+        ?.focus();
+    });
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          ".record-sheet button:not(:disabled), .record-sheet input:not(:disabled), .record-sheet select:not(:disabled), .record-sheet textarea:not(:disabled)",
+        ),
+      ).filter((element) => element.offsetParent !== null);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      window.cancelAnimationFrame(focusFrame);
+      document.removeEventListener("keydown", handleKey);
+      document.body.style.overflow = previousOverflow;
+      previouslyFocused?.focus();
+    };
+  }, [item, onClose]);
+
+  if (!item) return null;
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!item || !canManage) return;
+    const data = new FormData(event.currentTarget);
+    const date =
+      String(data.get("date") ?? item.recordDate ?? "") ||
+      new Date().toISOString().slice(0, 10);
+    let nextItem: TimelineItem = { ...item, recordDate: date };
+
+    if (item.kind === "Care session") {
+      const title = String(data.get("title") ?? "").trim();
+      const durationMinutes = Number(data.get("duration") ?? 0);
+      const notes = String(data.get("notes") ?? "").trim();
+      const startedAt = dateAtExistingTime(date, item.startedAt);
+      nextItem = {
+        ...nextItem,
+        title,
+        durationMinutes,
+        notes,
+        startedAt,
+        endedAt: new Date(
+          new Date(startedAt).getTime() + durationMinutes * 60_000,
+        ).toISOString(),
+        detail: `${formatDuration(durationMinutes)} · ${notes || "Care session"}`,
+      };
+    } else if (item.kind === "Mileage") {
+      const title = String(data.get("title") ?? "").trim();
+      const miles = Number(data.get("miles") ?? 0);
+      const odometerStartValue = String(data.get("odometerStart") ?? "");
+      const odometerEndValue = String(data.get("odometerEnd") ?? "");
+      const odometerStart = odometerStartValue
+        ? Number(odometerStartValue)
+        : undefined;
+      const odometerEnd = odometerEndValue
+        ? Number(odometerEndValue)
+        : undefined;
+      const notes = String(data.get("notes") ?? "").trim();
+      if (
+        (odometerStart === undefined) !== (odometerEnd === undefined) ||
+        (odometerStart !== undefined &&
+          odometerEnd !== undefined &&
+          odometerEnd < odometerStart)
+      ) {
+        setError(
+          "Enter both odometer readings, with the ending reading at or above the starting reading.",
+        );
+        return;
+      }
+      nextItem = {
+        ...nextItem,
+        title,
+        miles,
+        odometerStart,
+        odometerEnd,
+        notes,
+        startedAt: dateAtExistingTime(date, item.startedAt),
+        detail: [
+          `${miles.toFixed(1)} miles`,
+          odometerStart !== undefined && odometerEnd !== undefined
+            ? `Odometer ${odometerStart.toFixed(1)}–${odometerEnd.toFixed(1)}`
+            : "",
+          notes,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      };
+    } else if (item.kind === "Expense") {
+      const title = String(data.get("title") ?? "").trim();
+      const amount = Number(data.get("amount") ?? 0);
+      const category = String(data.get("category") ?? "Other");
+      const person = String(data.get("person") ?? item.person ?? "");
+      const expenseStatus = String(
+        data.get("expenseStatus") ?? "unreimbursed",
+      ) as TimelineItem["expenseStatus"];
+      const reimbursedAmount =
+        expenseStatus === "settled"
+          ? amount
+          : expenseStatus === "partially_reimbursed"
+            ? Number(data.get("reimbursedAmount") ?? 0)
+            : 0;
+      if (
+        expenseStatus === "partially_reimbursed" &&
+        (reimbursedAmount <= 0 || reimbursedAmount >= amount)
+      ) {
+        setError(
+          "A partial reimbursement must be greater than $0 and less than the expense amount.",
+        );
+        return;
+      }
+      const notes = String(data.get("notes") ?? "").trim();
+      nextItem = {
+        ...nextItem,
+        title,
+        amount,
+        category,
+        person,
+        expenseStatus,
+        reimbursedAmount,
+        notes,
+        detail: `${category}${item.receiptAttached ? " · Receipt attached" : ""}${notes ? ` · ${notes}` : ""}`,
+      };
+    } else if (item.kind === "Contribution") {
+      const amount = Number(data.get("amount") ?? 0);
+      const person = String(data.get("person") ?? item.person ?? "");
+      const notes = String(data.get("notes") ?? "").trim();
+      nextItem = {
+        ...nextItem,
+        title: `${person} contributed`,
+        amount,
+        person,
+        notes,
+        detail: notes || "Family contribution",
+      };
+    } else {
+      const title = String(data.get("title") ?? "").trim();
+      const notes = String(data.get("notes") ?? "").trim();
+      const status = String(data.get("status") ?? "open") as TimelineItem["status"];
+      nextItem = {
+        ...nextItem,
+        title,
+        notes,
+        status,
+        requestedFor: dateAtExistingTime(date, item.requestedFor),
+        detail: notes || "Shared with the family",
+      };
+    }
+
+    setBusy(true);
+    setError("");
+    try {
+      await onSave(item, nextItem);
+      onClose();
+    } catch (saveError) {
+      setError(
+        saveError instanceof Error
+          ? saveError.message
+          : "We couldn’t update that record.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    if (!item || !canManage) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onDelete(item);
+      onClose();
+    } catch (deleteError) {
+      setError(
+        deleteError instanceof Error
+          ? deleteError.message
+          : "We couldn’t delete that record.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="sheet-layer"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <section
+        className="action-sheet record-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="record-sheet-title"
+      >
+        <header className="action-sheet__header">
+          <div>
+            <p className="eyebrow">{item.kind}</p>
+            <h2 id="record-sheet-title">Review record</h2>
+          </div>
+          <button className="icon-button" type="button" onClick={onClose} aria-label="Close record">
+            <X size={20} />
+          </button>
+        </header>
+        <form className="sheet-body" onSubmit={submit}>
+          {!canManage ? (
+            <div className="review-note" role="note">
+              <Eye size={17} />
+              <span>You can review this record. Only its creator or the care-circle owner can change it.</span>
+            </div>
+          ) : null}
+
+          {(item.kind === "Care session" || item.kind === "Mileage" || item.kind === "Help request") ? (
+            <Field label={item.kind === "Help request" ? "Request" : "Title"}>
+              <input name="title" defaultValue={item.title} maxLength={item.kind === "Help request" ? 120 : 80} required disabled={!canManage} />
+            </Field>
+          ) : null}
+          {item.kind === "Expense" ? (
+            <Field label="Merchant">
+              <input name="title" defaultValue={item.title} maxLength={80} required disabled={!canManage} />
+            </Field>
+          ) : null}
+
+          <div className="field-grid">
+            <Field label="Date">
+              <input name="date" type="date" defaultValue={item.recordDate ?? new Date().toISOString().slice(0, 10)} required disabled={!canManage} />
+            </Field>
+            {item.kind === "Care session" ? (
+              <Field label="Duration in minutes">
+                <input name="duration" type="number" min="1" max="1440" defaultValue={item.durationMinutes ?? 30} required disabled={!canManage} />
+              </Field>
+            ) : null}
+            {item.kind === "Mileage" ? (
+              <Field label="Distance">
+                <div className="input-suffix">
+                  <input name="miles" type="number" min="0.1" max="5000" step="0.1" defaultValue={item.miles ?? ""} required disabled={!canManage} />
+                  <span>miles</span>
+                </div>
+              </Field>
+            ) : null}
+            {item.kind === "Expense" || item.kind === "Contribution" ? (
+              <Field label="Amount">
+                <div className="input-prefix">
+                  <span>$</span>
+                  <input name="amount" type="number" min="0.01" max="999999.99" step="0.01" defaultValue={item.amount ?? ""} required disabled={!canManage} />
+                </div>
+              </Field>
+            ) : null}
+          </div>
+
+          {item.kind === "Mileage" ? (
+            <div className="field-grid">
+              <Field label="Starting odometer">
+                <input name="odometerStart" type="number" min="0" max="99999999" step="0.1" defaultValue={item.odometerStart ?? ""} disabled={!canManage} />
+              </Field>
+              <Field label="Ending odometer">
+                <input name="odometerEnd" type="number" min="0" max="99999999" step="0.1" defaultValue={item.odometerEnd ?? ""} disabled={!canManage} />
+              </Field>
+            </div>
+          ) : null}
+
+          {item.kind === "Expense" ? (
+            <>
+              <div className="field-grid">
+                <Field label="Category">
+                  <select name="category" defaultValue={item.category ?? "Other"} disabled={!canManage}>
+                    {expenseCategories.map((category) => <option key={category}>{category}</option>)}
+                  </select>
+                </Field>
+                <Field label="Paid by">
+                  <select name="person" defaultValue={item.person} disabled={!canManage}>
+                    {members.map((member) => <option key={member.id}>{member.name}</option>)}
+                  </select>
+                </Field>
+              </div>
+              <Field label="Reimbursement status">
+                <select
+                  name="expenseStatus"
+                  value={expenseStatusDraft}
+                  onChange={(event) =>
+                    setExpenseStatusDraft(
+                      event.target
+                        .value as NonNullable<TimelineItem["expenseStatus"]>,
+                    )
+                  }
+                  disabled={!canManage}
+                >
+                  <option value="unreimbursed">Unreimbursed</option>
+                  <option value="partially_reimbursed">Partly reimbursed</option>
+                  <option value="settled">Settled</option>
+                </select>
+              </Field>
+              {expenseStatusDraft === "partially_reimbursed" ? (
+                <Field label="Amount reimbursed">
+                  <div className="input-prefix">
+                    <span>$</span>
+                    <input
+                      name="reimbursedAmount"
+                      type="number"
+                      min="0.01"
+                      max="999999.98"
+                      step="0.01"
+                      defaultValue={
+                        item.expenseStatus === "partially_reimbursed"
+                          ? item.reimbursedAmount
+                          : ""
+                      }
+                      placeholder="0.00"
+                      required
+                      disabled={!canManage}
+                    />
+                  </div>
+                </Field>
+              ) : (
+                <p className="muted-note">
+                  {expenseStatusDraft === "settled"
+                    ? "Settled expenses no longer count toward the outstanding balance."
+                    : "No reimbursement has been recorded for this expense."}
+                </p>
+              )}
+              {item.receiptAttached ? (
+                <button
+                  className="button button--quiet button--full"
+                  type="button"
+                  onClick={async () => {
+                    setError("");
+                    try {
+                      await onViewReceipt(item);
+                    } catch (receiptError) {
+                      setError(
+                        receiptError instanceof Error
+                          ? receiptError.message
+                          : "We couldn’t open that receipt.",
+                      );
+                    }
+                  }}
+                >
+                  <FileImage size={18} /> View private receipt
+                </button>
+              ) : null}
+            </>
+          ) : null}
+
+          {item.kind === "Contribution" ? (
+            <Field label="Contributor">
+              <select name="person" defaultValue={item.person} disabled={!canManage}>
+                {members.map((member) => <option key={member.id}>{member.name}</option>)}
+              </select>
+            </Field>
+          ) : null}
+
+          {item.kind === "Help request" ? (
+            <Field label="Status">
+              <select name="status" defaultValue={item.status ?? "open"} disabled={!canManage}>
+                <option value="open">Open</option>
+                <option value="complete">Completed</option>
+              </select>
+            </Field>
+          ) : null}
+
+          <Field label={item.kind === "Contribution" ? "What was it for?" : "Notes"}>
+            <textarea name="notes" rows={3} maxLength={item.kind === "Contribution" ? 500 : 1000} defaultValue={item.notes ?? ""} disabled={!canManage} />
+          </Field>
+
+          {error ? <p className="form-error" role="alert">{error}</p> : null}
+          {canManage ? (
+            <>
+              <button className="button button--primary button--full" type="submit" disabled={busy}>
+                {busy ? <LoaderCircle className="spin" size={18} /> : <Pencil size={18} />}
+                Save changes
+              </button>
+              {!confirmDelete ? (
+                <button className="button button--danger-text button--full" type="button" onClick={() => setConfirmDelete(true)} disabled={busy}>
+                  <Trash2 size={18} /> Delete record
+                </button>
+              ) : (
+                <div className="danger-confirm" role="alert">
+                  <strong>Delete this record permanently?</strong>
+                  <span>{item.receiptAttached ? "The attached receipt image will also be deleted." : "This cannot be undone."}</span>
+                  <div>
+                    <button className="button button--quiet" type="button" onClick={() => setConfirmDelete(false)}>Keep it</button>
+                    <button className="button button--danger" type="button" onClick={() => void remove()} disabled={busy}>
+                      {busy ? <LoaderCircle className="spin" size={18} /> : <Trash2 size={18} />} Delete permanently
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          ) : null}
+        </form>
+      </section>
+    </div>
+  );
+}
+
 function ActionSheet({
   sheet,
   onClose,
   onAddTimeline,
   onPersistItem,
+  onExportData,
+  onDeleteAccount,
   session,
   isDemo,
   circleId,
@@ -1857,6 +2356,8 @@ function ActionSheet({
   onClose: () => void;
   onAddTimeline: (item: TimelineItem) => void;
   onPersistItem: (item: TimelineItem) => Promise<void>;
+  onExportData: () => Promise<void>;
+  onDeleteAccount: () => Promise<void>;
   session: Session | null;
   isDemo: boolean;
   circleId: string | null;
@@ -1878,6 +2379,8 @@ function ActionSheet({
   const [actionError, setActionError] = useState("");
   const [inviteLink, setInviteLink] = useState("");
   const [duplicateWarning, setDuplicateWarning] = useState("");
+  const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  const [deletePhrase, setDeletePhrase] = useState("");
   const [busy, setBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const voiceRecords = useMemo(() => parseVoiceEntry(voiceText), [voiceText]);
@@ -1906,6 +2409,8 @@ function ActionSheet({
   useEffect(() => {
     if (!sheet) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const focusFrame = window.requestAnimationFrame(() => {
       document
         .querySelector<HTMLElement>(
@@ -1922,6 +2427,8 @@ function ActionSheet({
         setActionError("");
         setInviteLink("");
         setDuplicateWarning("");
+        setDeleteAccountOpen(false);
+        setDeletePhrase("");
         onClose();
         return;
       }
@@ -1946,6 +2453,7 @@ function ActionSheet({
     return () => {
       window.cancelAnimationFrame(focusFrame);
       document.removeEventListener("keydown", handleKey);
+      document.body.style.overflow = previousOverflow;
       previouslyFocused?.focus();
     };
   }, [onClose, sheet]);
@@ -1960,6 +2468,8 @@ function ActionSheet({
     setActionError("");
     setInviteLink("");
     setDuplicateWarning("");
+    setDeleteAccountOpen(false);
+    setDeletePhrase("");
     onClose();
   };
 
@@ -2042,8 +2552,14 @@ function ActionSheet({
       notes: values.notes || null,
       receipt_path: receiptPath,
       status: "unreimbursed",
+      reimbursed_amount: 0,
     });
-    if (insertError) throw insertError;
+    if (insertError) {
+      if (receiptPath) {
+        await supabase.storage.from("receipts").remove([receiptPath]);
+      }
+      throw insertError;
+    }
   }
 
   async function handleReceipt(file: File) {
@@ -2377,6 +2893,7 @@ function ActionSheet({
                       category,
                       receiptAttached: true,
                       expenseStatus: "unreimbursed",
+                      reimbursedAmount: 0,
                       notes,
                       person: payerName,
                       status: "complete",
@@ -2771,6 +3288,100 @@ function ActionSheet({
               <div><span>Payments</span><strong>Off for beta</strong></div>
               <div><span>AI receipt reading</span><strong>On-device</strong></div>
             </section>
+            <section className="account-controls" aria-labelledby="account-data-heading">
+              <div>
+                <strong id="account-data-heading">Your data</strong>
+                <p>
+                  Download a portable JSON copy of this care circle, including
+                  its records and private receipt references.
+                </p>
+              </div>
+              <button
+                className="button button--quiet button--full"
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setActionError("");
+                  try {
+                    await onExportData();
+                  } catch (exportError) {
+                    setActionError(
+                      exportError instanceof Error
+                        ? exportError.message
+                        : "We couldn’t export your data.",
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                {busy ? <LoaderCircle className="spin" size={18} /> : <Download size={18} />}
+                Download data
+              </button>
+            </section>
+            {!isDemo ? (
+              <section className="account-controls account-controls--danger">
+                <div>
+                  <strong>Delete account</strong>
+                  <p>
+                    Permanently removes your account, records you created,
+                    owned care circles, and associated receipt files.
+                  </p>
+                </div>
+                {!deleteAccountOpen ? (
+                  <button
+                    className="button button--danger-text button--full"
+                    type="button"
+                    onClick={() => setDeleteAccountOpen(true)}
+                  >
+                    <Trash2 size={18} /> Delete my account
+                  </button>
+                ) : (
+                  <div className="danger-confirm">
+                    <strong>This cannot be undone</strong>
+                    <span>Type DELETE to confirm permanent account deletion.</span>
+                    <input
+                      value={deletePhrase}
+                      onChange={(event) => setDeletePhrase(event.target.value)}
+                      aria-label="Type DELETE to confirm"
+                      autoComplete="off"
+                    />
+                    <div>
+                      <button className="button button--quiet" type="button" onClick={() => {
+                        setDeleteAccountOpen(false);
+                        setDeletePhrase("");
+                      }}>Cancel</button>
+                      <button
+                        className="button button--danger"
+                        type="button"
+                        disabled={busy || deletePhrase !== "DELETE"}
+                        onClick={async () => {
+                          setBusy(true);
+                          setActionError("");
+                          try {
+                            await onDeleteAccount();
+                          } catch (deleteError) {
+                            setActionError(
+                              deleteError instanceof Error
+                                ? deleteError.message
+                                : "We couldn’t delete your account.",
+                            );
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        {busy ? <LoaderCircle className="spin" size={18} /> : <Trash2 size={18} />}
+                        Delete permanently
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+            ) : (
+              <p className="muted-note">This is a sample workspace, so no account data is stored.</p>
+            )}
+            {actionError ? <p className="form-error" role="alert">{actionError}</p> : null}
             <p className="legal-copy">
               TendTally is a family documentation tool. It is not a medical
               record system and does not provide medical, legal, or tax advice.
@@ -2790,6 +3401,15 @@ function normalizeReceiptDate(value: string) {
   return `${year}-${match[1].padStart(2, "0")}-${match[2].padStart(2, "0")}`;
 }
 
+function dateAtExistingTime(date: string, existing?: string) {
+  const parsed = existing ? new Date(existing) : new Date();
+  const hours = Number.isNaN(parsed.getTime()) ? 12 : parsed.getHours();
+  const minutes = Number.isNaN(parsed.getTime()) ? 0 : parsed.getMinutes();
+  const next = new Date(`${date}T00:00:00`);
+  next.setHours(hours, minutes, 0, 0);
+  return next.toISOString();
+}
+
 export function TendTallyApp() {
   const [session, setSession] = useState<Session | null>(null);
   const [isDemo, setIsDemo] = useState(false);
@@ -2802,6 +3422,7 @@ export function TendTallyApp() {
   const [activeView, setActiveView] = useState<View>("home");
   const [sheet, setSheet] = useState<Sheet>(null);
   const [mobileMenu, setMobileMenu] = useState(false);
+  const [selectedItem, setSelectedItem] = useState<TimelineItem | null>(null);
   const [timeline, setTimeline] = useState<TimelineItem[]>(seededTimeline);
   const [members, setMembers] = useState<Member[]>(seededMembers);
   const configured = isSupabaseConfigured();
@@ -2810,6 +3431,8 @@ export function TendTallyApp() {
   useEffect(() => {
     if (!mobileMenu) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const focusFrame = window.requestAnimationFrame(() => {
       document
         .querySelector<HTMLElement>(".mobile-drawer--open button")
@@ -2841,6 +3464,7 @@ export function TendTallyApp() {
     return () => {
       window.cancelAnimationFrame(focusFrame);
       document.removeEventListener("keydown", handleKey);
+      document.body.style.overflow = previousOverflow;
       previouslyFocused?.focus();
     };
   }, [mobileMenu]);
@@ -2977,6 +3601,7 @@ export function TendTallyApp() {
         notes: item.notes || item.detail,
         receipt_path: null,
         status: item.expenseStatus ?? "unreimbursed",
+        reimbursed_amount: item.reimbursedAmount ?? 0,
       });
       if (error) throw error;
       return;
@@ -3010,12 +3635,217 @@ export function TendTallyApp() {
     }
   }
 
+  function adjustMemberTotals(
+    previous: TimelineItem,
+    next?: TimelineItem,
+  ) {
+    const tracked = new Set<ActivityKind>(["Expense", "Contribution"]);
+    if (!tracked.has(previous.kind) && (!next || !tracked.has(next.kind))) return;
+    setMembers((currentMembers) =>
+      currentMembers.map((member) => {
+        const removed =
+          tracked.has(previous.kind) && previous.person === member.name
+            ? previous.amount ?? 0
+            : 0;
+        const added =
+          next && tracked.has(next.kind) && next.person === member.name
+            ? next.amount ?? 0
+            : 0;
+        return {
+          ...member,
+          contributed:
+            Math.round(
+              Math.max(member.contributed - removed + added, 0) * 100,
+            ) / 100,
+        };
+      }),
+    );
+  }
+
+  async function updateItem(
+    previous: TimelineItem,
+    next: TimelineItem,
+  ) {
+    if (!isDemo) {
+      if (!session || !workspace?.circleId) {
+        throw new Error("Open a care circle before updating a record.");
+      }
+      const client = getSupabaseBrowserClient();
+      if (!client) throw new Error("The TendTally beta database is not configured.");
+      let error: { message: string } | null = null;
+      if (previous.kind === "Care session" || previous.kind === "Mileage") {
+        ({ error } = await client
+          .from("activities")
+          .update({
+            activity_type: next.title,
+            started_at: next.startedAt,
+            ended_at: next.endedAt ?? null,
+            duration_minutes: next.durationMinutes ?? null,
+            miles: next.miles ?? null,
+            odometer_start: next.odometerStart ?? null,
+            odometer_end: next.odometerEnd ?? null,
+            notes: next.notes || null,
+          })
+          .eq("id", previous.id)
+          .eq("circle_id", workspace.circleId));
+      } else if (previous.kind === "Expense") {
+        const payer =
+          members.find((member) => member.name === next.person)?.id ??
+          session.user.id;
+        ({ error } = await client
+          .from("expenses")
+          .update({
+            merchant: next.title,
+            expense_date: next.recordDate,
+            amount: next.amount,
+            category: next.category,
+            paid_by: payer,
+            notes: next.notes || null,
+            status: next.expenseStatus,
+            reimbursed_amount: next.reimbursedAmount ?? 0,
+          })
+          .eq("id", previous.id)
+          .eq("circle_id", workspace.circleId));
+      } else if (previous.kind === "Contribution") {
+        const contributor =
+          members.find((member) => member.name === next.person)?.id ??
+          session.user.id;
+        ({ error } = await client
+          .from("contributions")
+          .update({
+            contributor_id: contributor,
+            amount: next.amount,
+            contribution_date: next.recordDate,
+            note: next.notes || null,
+          })
+          .eq("id", previous.id)
+          .eq("circle_id", workspace.circleId));
+      } else {
+        ({ error } = await client
+          .from("help_requests")
+          .update({
+            task: next.title,
+            details: next.notes || null,
+            requested_for: next.requestedFor ?? null,
+            status: next.status === "complete" ? "completed" : "open",
+          })
+          .eq("id", previous.id)
+          .eq("circle_id", workspace.circleId));
+      }
+      if (error) throw new Error(error.message);
+    }
+    adjustMemberTotals(previous, next);
+    setTimeline((items) =>
+      items.map((item) => (item.id === previous.id ? next : item)),
+    );
+  }
+
+  async function deleteItem(item: TimelineItem) {
+    if (!isDemo) {
+      if (!workspace?.circleId) {
+        throw new Error("Open a care circle before deleting a record.");
+      }
+      const client = getSupabaseBrowserClient();
+      if (!client) throw new Error("The TendTally beta database is not configured.");
+      const table =
+        item.kind === "Expense"
+          ? "expenses"
+          : item.kind === "Contribution"
+            ? "contributions"
+            : item.kind === "Help request"
+              ? "help_requests"
+              : "activities";
+      const { data: deletedRecord, error } = await client
+        .from(table)
+        .delete()
+        .eq("id", item.id)
+        .eq("circle_id", workspace.circleId)
+        .select("id")
+        .maybeSingle();
+      if (error) throw error;
+      if (!deletedRecord) {
+        throw new Error("This record could not be deleted. Refresh and try again.");
+      }
+      if (item.kind === "Expense" && item.receiptPath) {
+        const { error: receiptError } = await client.storage
+          .from("receipts")
+          .remove([item.receiptPath]);
+        if (receiptError) {
+          throw new Error(
+            "The expense was deleted, but its receipt cleanup needs attention.",
+          );
+        }
+      }
+    }
+    adjustMemberTotals(item);
+    setTimeline((items) => items.filter((record) => record.id !== item.id));
+  }
+
+  async function viewReceipt(item: TimelineItem) {
+    if (isDemo || !item.receiptPath) {
+      throw new Error(
+        isDemo
+          ? "The sample receipt demonstrates the workflow; no personal image is stored."
+          : "This expense does not have a receipt image.",
+      );
+    }
+    const client = getSupabaseBrowserClient();
+    if (!client) throw new Error("The TendTally beta database is not configured.");
+    const receiptWindow = window.open("about:blank", "_blank");
+    if (receiptWindow) receiptWindow.opener = null;
+    const { data, error } = await client.storage
+      .from("receipts")
+      .createSignedUrl(item.receiptPath, 60);
+    if (error) {
+      receiptWindow?.close();
+      throw error;
+    }
+    if (!isTrustedSupabaseUrl(data.signedUrl)) {
+      receiptWindow?.close();
+      throw new Error("The receipt link could not be verified.");
+    }
+    if (receiptWindow) {
+      receiptWindow.location.replace(data.signedUrl);
+    } else {
+      window.location.assign(data.signedUrl);
+    }
+  }
+
+  async function exportData() {
+    const exportValue =
+      isDemo || !session || !workspace?.circleId
+        ? {
+            format: "TendTally sample care-circle export",
+            version: 1,
+            exportedAt: new Date().toISOString(),
+            circle: { name: circleName, recipient: recipientName },
+            members,
+            records: timeline,
+          }
+        : await exportWorkspaceData(session, workspace.circleId);
+    const blob = new Blob([JSON.stringify(exportValue, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `tendtally-${new Date().toISOString().slice(0, 10)}.json`;
+    anchor.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  }
+
+  async function deleteAccount() {
+    if (isDemo) return;
+    await deleteCurrentAccount();
+    await signOut();
+  }
+
   const currentPage = useMemo(() => {
     if (activeView === "activity") {
-      return <CareLog timeline={timeline} onAdd={() => setSheet("timer")} />;
+      return <CareLog timeline={timeline} onAdd={() => setSheet("timer")} onSelect={setSelectedItem} />;
     }
     if (activeView === "expenses") {
-      return <Expenses timeline={timeline} isDemo={isDemo} onScan={() => setSheet("expense")} />;
+      return <Expenses timeline={timeline} isDemo={isDemo} onScan={() => setSheet("expense")} onSelect={setSelectedItem} />;
     }
     if (activeView === "family") {
       return <Family members={members} timeline={timeline} isDemo={isDemo} circleName={circleName} onInvite={() => setSheet("invite")} onHelp={() => setSheet("help")} onContribution={() => setSheet("contribution")} />;
@@ -3023,7 +3853,7 @@ export function TendTallyApp() {
     if (activeView === "reports") {
       return <Reports timeline={timeline} recipientName={recipientName} circleName={circleName} profileName={profileName} members={members} isDemo={isDemo} />;
     }
-    return <Overview timeline={timeline} members={members} profileName={profileName} isDemo={isDemo} onOpenSheet={setSheet} onNavigate={setActiveView} />;
+    return <Overview timeline={timeline} members={members} profileName={profileName} isDemo={isDemo} onOpenSheet={setSheet} onNavigate={setActiveView} onSelect={setSelectedItem} />;
   }, [activeView, circleName, isDemo, members, profileName, recipientName, timeline]);
 
   if (!authResolved) return <LoadingScreen message="Checking your secure session…" />;
@@ -3133,7 +3963,9 @@ export function TendTallyApp() {
           </button>
         ))}
       </nav>
-      <button className="mobile-fab" onClick={() => setSheet("timer")} aria-label="Add care record"><Plus size={23} /></button>
+      {activeView !== "expenses" ? (
+        <button className="mobile-fab" onClick={() => setSheet("timer")} aria-label="Add care record"><Plus size={23} /></button>
+      ) : null}
 
       <ActionSheet
         sheet={sheet}
@@ -3166,6 +3998,8 @@ export function TendTallyApp() {
           }
         }}
         onPersistItem={persistItem}
+        onExportData={exportData}
+        onDeleteAccount={deleteAccount}
         session={session}
         isDemo={isDemo}
         circleId={workspace?.circleId ?? null}
@@ -3174,6 +4008,20 @@ export function TendTallyApp() {
         profileName={profileName}
         members={members}
         timeline={timeline}
+      />
+      <RecordSheet
+        key={selectedItem?.id ?? "closed-record"}
+        item={selectedItem}
+        canManage={
+          isDemo ||
+          workspace?.currentRole === "Owner" ||
+          selectedItem?.createdBy === session?.user.id
+        }
+        members={members}
+        onClose={() => setSelectedItem(null)}
+        onSave={updateItem}
+        onDelete={deleteItem}
+        onViewReceipt={viewReceipt}
       />
     </div>
   );

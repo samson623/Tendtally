@@ -41,6 +41,7 @@
     "drizzle",
     "drizzle.config.ts",
     "examples",
+    "supabase/functions",
     "worker"
   ]
 }

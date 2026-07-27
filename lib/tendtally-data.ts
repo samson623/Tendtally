@@ -27,8 +27,11 @@ export type TimelineItem = {
   category?: string;
   receiptAttached?: boolean;
   expenseStatus?: "unreimbursed" | "partially_reimbursed" | "settled";
+  reimbursedAmount?: number;
   source?: "manual" | "timer" | "voice";
   person?: string;
+  createdBy?: string;
+  receiptPath?: string;
   status?: "complete" | "open" | "pending";
 };
 
@@ -47,6 +50,7 @@ export type Workspace = {
   recipientId: string | null;
   recipientName: string;
   profileName: string;
+  currentRole: Member["role"];
   timeline: TimelineItem[];
   members: Member[];
 };
@@ -76,6 +80,7 @@ type ActivityRow = {
   odometer_start: number | string | null;
   odometer_end: number | string | null;
   source: string;
+  notes: string | null;
   created_by: string;
   started_at: string;
   ended_at: string | null;
@@ -89,8 +94,10 @@ type ExpenseRow = {
   category: string;
   receipt_path: string | null;
   status: "unreimbursed" | "partially_reimbursed" | "settled";
+  reimbursed_amount: number | string;
   created_by: string;
   paid_by: string | null;
+  notes: string | null;
   expense_date: string;
   created_at: string;
 };
@@ -100,6 +107,7 @@ type ContributionRow = {
   amount: number | string;
   note: string | null;
   contributor_id: string | null;
+  recorded_by: string;
   contribution_date: string;
   created_at: string;
 };
@@ -108,6 +116,7 @@ type HelpRequestRow = {
   id: string;
   task: string;
   requested_for: string | null;
+  details: string | null;
   created_by: string;
   status: "open" | "accepted" | "completed" | "cancelled";
   created_at: string;
@@ -203,7 +212,7 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
     client
       .from("activities")
       .select(
-        "id,activity_type,duration_minutes,miles,odometer_start,odometer_end,source,created_by,started_at,ended_at,created_at",
+        "id,activity_type,duration_minutes,miles,odometer_start,odometer_end,source,created_by,started_at,ended_at,notes,created_at",
       )
       .eq("circle_id", circle.id)
       .gte("started_at", monthStartIso)
@@ -213,7 +222,7 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
     client
       .from("expenses")
       .select(
-        "id,merchant,amount,category,receipt_path,status,created_by,paid_by,expense_date,created_at",
+        "id,merchant,amount,category,receipt_path,status,reimbursed_amount,created_by,paid_by,expense_date,notes,created_at",
       )
       .eq("circle_id", circle.id)
       .gte("expense_date", monthStartDate)
@@ -223,7 +232,7 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
     client
       .from("contributions")
       .select(
-        "id,amount,note,contributor_id,contribution_date,created_at",
+        "id,amount,note,contributor_id,recorded_by,contribution_date,created_at",
       )
       .eq("circle_id", circle.id)
       .gte("contribution_date", monthStartDate)
@@ -232,7 +241,7 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
       .limit(250),
     client
       .from("help_requests")
-      .select("id,task,requested_for,created_by,status,created_at")
+      .select("id,task,requested_for,created_by,status,details,created_at")
       .eq("circle_id", circle.id)
       .gte("created_at", monthStartIso)
       .lt("created_at", nextMonthIso)
@@ -345,6 +354,8 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
               ? ("timer" as const)
               : ("manual" as const),
         person: names.get(activity.created_by) ?? "Family member",
+        notes: activity.notes ?? undefined,
+        createdBy: activity.created_by,
         status: "complete" as const,
         sortDate: activity.started_at,
       };
@@ -359,8 +370,12 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
       recordDate: expense.expense_date,
       category: expense.category,
       receiptAttached: Boolean(expense.receipt_path),
+      receiptPath: expense.receipt_path ?? undefined,
       expenseStatus: expense.status,
+      reimbursedAmount: Number(expense.reimbursed_amount),
+      notes: expense.notes ?? undefined,
       person: names.get(expense.paid_by ?? expense.created_by) ?? "Family member",
+      createdBy: expense.created_by,
       status: "complete" as const,
       sortDate: expense.created_at,
     })),
@@ -369,10 +384,12 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
       kind: "Contribution" as const,
       title: `${names.get(contribution.contributor_id ?? "") ?? "Family member"} contributed`,
       detail: contribution.note || "Family contribution",
+      notes: contribution.note ?? undefined,
       time: displayTime(contribution.created_at),
       amount: Number(contribution.amount),
       recordDate: contribution.contribution_date,
       person: names.get(contribution.contributor_id ?? "") ?? "Family member",
+      createdBy: contribution.recorded_by,
       status: "complete" as const,
       sortDate: contribution.created_at,
     })),
@@ -384,7 +401,11 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
         ? `Requested for ${displayTime(request.requested_for)}`
         : "Shared with the family",
       time: displayTime(request.created_at),
+      recordDate: (request.requested_for ?? request.created_at).slice(0, 10),
+      requestedFor: request.requested_for ?? undefined,
+      notes: request.details ?? undefined,
       person: names.get(request.created_by) ?? "Family member",
+      createdBy: request.created_by,
       status:
         request.status === "open" || request.status === "accepted"
           ? ("open" as const)
@@ -404,6 +425,9 @@ export async function loadWorkspace(session: Session): Promise<Workspace | null>
     recipientId: recipient?.id ?? null,
     recipientName: recipient?.display_name ?? "Care recipient",
     profileName: currentProfile,
+    currentRole:
+      members.find((member) => member.id === session.user.id)?.role ??
+      "Viewer",
     timeline: timeline.map(({ sortDate, ...item }) => {
       void sortDate;
       return item;
@@ -490,4 +514,75 @@ export async function createInvitation(
   if (error) throw error;
 
   return `${window.location.origin}/?invite=${encodeURIComponent(token)}`;
+}
+
+export async function exportWorkspaceData(
+  session: Session,
+  circleId: string,
+) {
+  const client = requireClient();
+  const [
+    profile,
+    circle,
+    members,
+    recipients,
+    activities,
+    expenses,
+    contributions,
+    helpRequests,
+    invitations,
+  ] = await Promise.all([
+    client.from("profiles").select("full_name,created_at,updated_at").eq("id", session.user.id).maybeSingle(),
+    client.from("care_circles").select("id,name,owner_id,created_at,updated_at").eq("id", circleId).maybeSingle(),
+    client.from("circle_members").select("user_id,role,joined_at").eq("circle_id", circleId),
+    client.from("care_recipients").select("id,display_name,relationship,created_by,created_at,updated_at").eq("circle_id", circleId),
+    client.from("activities").select("id,recipient_id,created_by,activity_type,started_at,ended_at,duration_minutes,miles,odometer_start,odometer_end,notes,source,created_at,updated_at").eq("circle_id", circleId),
+    client.from("expenses").select("id,recipient_id,created_by,expense_date,merchant,amount,category,paid_by,receipt_path,notes,status,reimbursed_amount,created_at,updated_at").eq("circle_id", circleId),
+    client.from("contributions").select("id,contributor_id,recorded_by,amount,contribution_date,note,created_at").eq("circle_id", circleId),
+    client.from("help_requests").select("id,created_by,task,requested_for,details,status,accepted_by,created_at,updated_at").eq("circle_id", circleId),
+    client.from("circle_invitations").select("id,email,role,expires_at,accepted_at,created_at").eq("circle_id", circleId),
+  ]);
+
+  const results = [
+    profile,
+    circle,
+    members,
+    recipients,
+    activities,
+    expenses,
+    contributions,
+    helpRequests,
+    invitations,
+  ];
+  const firstError = results.map((result) => result.error).find(Boolean);
+  if (firstError) throw firstError;
+
+  return {
+    format: "TendTally care-circle export",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    account: {
+      id: session.user.id,
+      email: session.user.email ?? null,
+      profile: profile.data,
+    },
+    circle: circle.data,
+    members: members.data ?? [],
+    recipients: recipients.data ?? [],
+    activities: activities.data ?? [],
+    expenses: expenses.data ?? [],
+    contributions: contributions.data ?? [],
+    helpRequests: helpRequests.data ?? [],
+    invitations: invitations.data ?? [],
+    note:
+      "Receipt images remain private files. Their storage paths are included with expense records; use TendTally to access the images while the account is active.",
+  };
+}
+
+export async function deleteCurrentAccount() {
+  const client = requireClient();
+  const { error } = await client.functions.invoke("delete-account", {
+    method: "POST",
+  });
+  if (error) throw error;
 }

@@ -13,6 +13,7 @@ export type VoiceRecord = {
   source: "voice";
   receiptAttached?: false;
   expenseStatus?: "unreimbursed";
+  reimbursedAmount?: 0;
 };
 
 function localDate(value: Date) {
@@ -177,6 +178,7 @@ export function parseVoiceEntry(
       source: "voice",
       receiptAttached: false,
       expenseStatus: "unreimbursed",
+      reimbursedAmount: 0,
     });
   }
 
