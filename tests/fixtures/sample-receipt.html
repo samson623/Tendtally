@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>OCR test receipt</title>
+    <style>
+      html, body { margin: 0; width: 480px; height: 700px; background: #ece8df; }
+      body { display: grid; place-items: center; font-family: Arial, sans-serif; }
+      main { width: 330px; padding: 38px 32px; background: white; color: #111; box-shadow: 0 12px 30px #0002; }
+      h1 { margin: 0 0 7px; font-size: 28px; text-align: center; }
+      .center { margin: 3px 0; text-align: center; font-size: 15px; }
+      .rule { margin: 22px 0; border-top: 2px dashed #555; }
+      .line { display: flex; justify-content: space-between; margin: 15px 0; font-size: 17px; }
+      .total { margin-top: 22px; padding-top: 18px; border-top: 2px solid #111; font-size: 23px; font-weight: bold; }
+      footer { margin-top: 28px; text-align: center; font-size: 14px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>FRESH MARKET</h1>
+      <p class="center">125 Main Street</p>
+      <p class="center">07/27/2026 11:42 AM</p>
+      <div class="rule"></div>
+      <div class="line"><span>GROCERIES</span><span>78.95</span></div>
+      <div class="line"><span>HOUSEHOLD</span><span>2.49</span></div>
+      <div class="line"><span>SUBTOTAL</span><span>81.44</span></div>
+      <div class="line"><span>TAX</span><span>2.82</span></div>
+      <div class="line total"><span>TOTAL</span><span>$84.26</span></div>
+      <footer>THANK YOU</footer>
+    </main>
+  </body>
+</html>

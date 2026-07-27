@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { access, readFile } from "node:fs/promises";
+import test from "node:test";
+
+async function render() {
+  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
+  workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
+  const { default: worker } = await import(workerUrl.href);
+
+  return worker.fetch(
+    new Request("http://localhost/", {
+      headers: { accept: "text/html" },
+    }),
+    {
+      ASSETS: {
+        fetch: async () => new Response("Not found", { status: 404 }),
+      },
+    },
+    {
+      waitUntil() {},
+      passThroughOnException() {},
+    },
+  );
+}
+
+test("server-renders the TendTally account experience", async () => {
+  const response = await render();
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
+  assert.equal(response.headers.get("x-frame-options"), "DENY");
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  assert.match(
+    response.headers.get("content-security-policy") ?? "",
+    /frame-ancestors 'none'/,
+  );
+
+  const html = await response.text();
+  assert.match(
+    html,
+    /<title>TendTally — Care work, clearly accounted for · TendTally<\/title>/i,
+  );
+  assert.match(html, /Everything you carry, in one trusted record\./);
+  assert.match(html, /Explore the sample workspace/);
+  assert.match(html, /Private by design\. No ads\. No medical advice\./);
+  assert.doesNotMatch(html, /Your site is taking shape|Building your site/);
+  assert.doesNotMatch(html, /codex-preview|react-loading-skeleton/i);
+});
+
+test("ships the local OCR runtime and guarded database schema", async () => {
+  const requiredAssets = [
+    "../public/ocr/tesseract.esm.min.js",
+    "../public/ocr/worker.min.js",
+    "../public/ocr/lang/eng.traineddata.gz",
+    "../public/ocr/core/tesseract-core-relaxedsimd-lstm.wasm.js",
+  ];
+  await Promise.all(
+    requiredAssets.map((asset) => access(new URL(asset, import.meta.url))),
+  );
+
+  const [schema, client, app] = await Promise.all([
+    readFile(new URL("../supabase/schema.sql", import.meta.url), "utf8"),
+    readFile(new URL("../lib/supabase.ts", import.meta.url), "utf8"),
+    readFile(new URL("../app/tendtally-app.tsx", import.meta.url), "utf8"),
+  ]);
+
+  for (const table of [
+    "profiles",
+    "care_circles",
+    "circle_members",
+    "care_recipients",
+    "activities",
+    "expenses",
+    "contributions",
+    "help_requests",
+    "circle_invitations",
+  ]) {
+    assert.match(
+      schema,
+      new RegExp(`alter table public\\.${table} enable row level security`, "i"),
+    );
+  }
+
+  assert.match(schema, /public\.accept_circle_invitation/);
+  assert.match(schema, /public = false/);
+  assert.doesNotMatch(client, /service[_-]?role/i);
+  assert.match(app, /image\/jpeg/);
+  assert.match(app, /10 \* 1024 \* 1024/);
+});
+
+test("receipt parser distinguishes TOTAL from SUBTOTAL", async () => {
+  const { parseReceiptText } = await import("../lib/receipt-ai.ts");
+  const receipt = parseReceiptText(`
+    FRESH MARKET
+    07/27/2026
+    GROCERIES 78.95
+    SUBTOTAL 81.44
+    TAX 2.82
+    TOTAL $84.26
+  `);
+
+  assert.equal(receipt.merchant, "FRESH MARKET");
+  assert.equal(receipt.date, "07/27/2026");
+  assert.equal(receipt.total, "84.26");
+  assert.equal(receipt.category, "Groceries");
+  assert.equal(receipt.confidence, 92);
+});
