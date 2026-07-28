@@ -661,6 +661,16 @@ create policy "owners_delete_invitations"
 on public.circle_invitations for delete to authenticated
 using (private.owns_circle(circle_id));
 
+revoke all on public.profiles from anon;
+revoke all on public.care_circles from anon;
+revoke all on public.circle_members from anon;
+revoke all on public.care_recipients from anon;
+revoke all on public.activities from anon;
+revoke all on public.expenses from anon;
+revoke all on public.contributions from anon;
+revoke all on public.help_requests from anon;
+revoke all on public.circle_invitations from anon;
+
 grant select, update on public.profiles to authenticated;
 grant select, insert, update, delete on public.care_circles to authenticated;
 grant select, insert, update, delete on public.circle_members to authenticated;

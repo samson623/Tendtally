@@ -109,6 +109,7 @@ test("ships the local OCR runtime and guarded database schema", async () => {
   );
   assert.match(schema, /activities_created_by_idx/);
   assert.match(schema, /expenses_paid_by_idx/);
+  assert.match(schema, /revoke all on public\.care_circles from anon/i);
   assert.match(schema, /public = false/);
   assert.doesNotMatch(client, /service[_-]?role/i);
   assert.doesNotMatch(dataLayer, /SUPABASE_SERVICE_ROLE_KEY/);
