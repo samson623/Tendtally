@@ -38,6 +38,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  TriangleAlert,
   Upload,
   UserPlus,
   UsersRound,
@@ -2597,6 +2598,12 @@ function ActionSheet({
     }
   }
 
+  function chooseReceipt() {
+    if (!fileInputRef.current) return;
+    fileInputRef.current.value = "";
+    fileInputRef.current.click();
+  }
+
   function startVoiceCapture() {
     type SpeechRecognitionCtor = new () => {
       lang: string;
@@ -2797,11 +2804,15 @@ function ActionSheet({
         {sheet === "expense" ? (
           <div className="sheet-body">
             {!receiptFile ? (
-              <button className="receipt-drop" type="button" onClick={() => fileInputRef.current?.click()}>
+              <button className="receipt-drop" type="button" onClick={chooseReceipt}>
                 <span className="receipt-drop__icon"><Camera size={28} /></span>
                 <strong>Photograph or upload a receipt</strong>
                 <span>JPG, PNG, or WebP · Up to 10 MB</span>
                 <span className="button button--quiet"><Upload size={17} /> Choose receipt</span>
+                <small className="receipt-drop__tip">
+                  Fill the frame with the entire receipt. If scanning from a screen,
+                  zoom in first and avoid browser bars or glare.
+                </small>
               </button>
             ) : (
               <div className="receipt-workspace">
@@ -2809,7 +2820,7 @@ function ActionSheet({
                   {/* Object URLs are created only from locally selected, allowlisted image files. */}
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={receiptPreview} alt="Receipt selected for scanning" />
-                  <button className="icon-button" type="button" onClick={() => fileInputRef.current?.click()} aria-label="Replace receipt"><Camera size={18} /></button>
+                  <button className="icon-button" type="button" onClick={chooseReceipt} aria-label="Replace receipt"><Camera size={18} /></button>
                 </div>
                 <div className="scan-state">
                   {scanStatus === "scanning" ? (
@@ -2819,11 +2830,35 @@ function ActionSheet({
                       <small>AI is identifying the merchant, date, total, and category.</small>
                     </>
                   ) : null}
-                  {scanStatus === "done" ? (
+                  {scanStatus === "done" && (extraction?.confidence ?? 0) >= 70 ? (
                     <span className="scan-success"><CheckCircle2 size={18} /> Receipt read · {extraction?.confidence}% confidence</span>
                   ) : null}
+                  {scanStatus === "done" && (extraction?.confidence ?? 0) < 70 ? (
+                    <div className="scan-review" role="status">
+                      <span className="scan-warning">
+                        <TriangleAlert size={18} /> Needs review · {extraction?.confidence}% confidence
+                      </span>
+                      <small>
+                        The image was enhanced, but some fields are uncertain.
+                        Retake it closer with the whole receipt filling the frame.
+                      </small>
+                      <button className="button button--quiet" type="button" onClick={chooseReceipt}>
+                        <Camera size={16} /> Retake photo
+                      </button>
+                    </div>
+                  ) : null}
                   {scanStatus === "error" ? (
-                    <span className="scan-warning">We couldn’t read this one confidently. Please review the fields.</span>
+                    <div className="scan-review" role="alert">
+                      <span className="scan-warning">
+                        <TriangleAlert size={18} /> Receipt could not be read
+                      </span>
+                      <small>
+                        Retake it in even light with all four edges visible.
+                      </small>
+                      <button className="button button--quiet" type="button" onClick={chooseReceipt}>
+                        <Camera size={16} /> Try another photo
+                      </button>
+                    </div>
                   ) : null}
                 </div>
               </div>

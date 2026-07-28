@@ -162,6 +162,23 @@ test("receipt parser distinguishes TOTAL from SUBTOTAL", async () => {
   assert.equal(receipt.confidence, 92);
 });
 
+test("receipt parser tolerates OCR spacing and rejects a garbage merchant", async () => {
+  const { parseReceiptText } = await import("../lib/receipt-ai.ts");
+  const receipt = parseReceiptText(`
+    Es Foor He ERE ER RE 3
+    07/28/2026
+    CHICKEN BREAST 12. 48
+    SUBTOTAL 32. 04
+    TAX 2. 24
+    TOTAI $34. 28
+    VISA 34.28
+  `);
+
+  assert.equal(receipt.merchant, "");
+  assert.equal(receipt.date, "07/28/2026");
+  assert.equal(receipt.total, "34.28");
+});
+
 test("voice parser creates time, mileage, and expense records from one update", async () => {
   const { parseVoiceEntry } = await import("../lib/voice-ai.ts");
   const records = parseVoiceEntry(
