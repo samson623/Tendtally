@@ -98,6 +98,18 @@ test("ships the local OCR runtime and guarded database schema", async () => {
   assert.match(schema, /reimbursed_amount numeric/);
   assert.match(schema, /expenses_reimbursement_valid/);
   assert.match(schema, /private\.user_is_circle_member/);
+  assert.match(
+    schema,
+    /owner_id = \(select auth\.uid\(\)\)\s+or private\.is_circle_member\(id\)/i,
+  );
+  assert.match(
+    schema,
+    /to_jsonb\(new\) -> identity_column[\s\S]*to_jsonb\(old\) -> identity_column/i,
+  );
+  assert.doesNotMatch(
+    schema,
+    /tg_table_name = 'contributions' and new\.recorded_by/i,
+  );
   assert.match(schema, /public\.service_delete_account_data/);
   assert.match(
     schema,
@@ -117,6 +129,9 @@ test("ships the local OCR runtime and guarded database schema", async () => {
   assert.match(app, /10 \* 1024 \* 1024/);
   assert.match(app, /Save changes/);
   assert.match(app, /View private receipt/);
+  assert.match(app, /id: item\.id,\s+circle_id: workspace\.circleId/g);
+  assert.match(app, /receiptPath: savedExpense\.receiptPath/);
+  assert.match(app, /alreadyPersisted: true, id: savedExpense\.id/);
   assert.match(app, /Delete my account/);
   assert.match(dataLayer, /exportWorkspaceData/);
   assert.match(accountFunction, /admin\.storage/);

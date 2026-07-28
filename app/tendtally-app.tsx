@@ -2475,18 +2475,18 @@ function ActionSheet({
 
   async function addItem(
     item: Omit<TimelineItem, "id" | "time">,
-    options?: { alreadyPersisted?: boolean },
+    options?: { alreadyPersisted?: boolean; id?: string },
   ) {
     await addItems([item], options);
   }
 
   async function addItems(
     items: Array<Omit<TimelineItem, "id" | "time">>,
-    options?: { alreadyPersisted?: boolean },
+    options?: { alreadyPersisted?: boolean; id?: string },
   ) {
-    const completeItems: TimelineItem[] = items.map((item) => ({
+    const completeItems: TimelineItem[] = items.map((item, index) => ({
       ...item,
-      id: uid(),
+      id: index === 0 && options?.id ? options.id : uid(),
       time: "Just now",
     }));
     setActionError("");
@@ -2519,9 +2519,11 @@ function ActionSheet({
       notes: string;
       paidById: string;
     },
-  ) {
+  ): Promise<{ id: string; receiptPath: string | null }> {
     const supabase = getSupabaseBrowserClient();
-    if (!supabase || !session || !circleId) return;
+    if (!supabase || !session || !circleId) {
+      throw new Error("Open a care circle before saving an expense.");
+    }
 
     let receiptPath: string | null = null;
     if (receiptFile) {
@@ -2540,26 +2542,31 @@ function ActionSheet({
       if (uploadError) throw uploadError;
     }
 
-    const { error: insertError } = await supabase.from("expenses").insert({
-      circle_id: circleId,
-      created_by: session.user.id,
-      recipient_id: recipientId,
-      merchant: values.merchant,
-      amount: values.amount,
-      category: values.category,
-      expense_date: values.date,
-      paid_by: values.paidById || session.user.id,
-      notes: values.notes || null,
-      receipt_path: receiptPath,
-      status: "unreimbursed",
-      reimbursed_amount: 0,
-    });
+    const { data: expense, error: insertError } = await supabase
+      .from("expenses")
+      .insert({
+        circle_id: circleId,
+        created_by: session.user.id,
+        recipient_id: recipientId,
+        merchant: values.merchant,
+        amount: values.amount,
+        category: values.category,
+        expense_date: values.date,
+        paid_by: values.paidById || session.user.id,
+        notes: values.notes || null,
+        receipt_path: receiptPath,
+        status: "unreimbursed",
+        reimbursed_amount: 0,
+      })
+      .select("id")
+      .single();
     if (insertError) {
       if (receiptPath) {
         await supabase.storage.from("receipts").remove([receiptPath]);
       }
       throw insertError;
     }
+    return { id: expense.id as string, receiptPath };
   }
 
   async function handleReceipt(file: File) {
@@ -2876,7 +2883,7 @@ function ActionSheet({
                     return;
                   }
                   try {
-                    await persistExpense({
+                    const savedExpense = await persistExpense({
                       merchant,
                       amount,
                       category,
@@ -2892,12 +2899,13 @@ function ActionSheet({
                       recordDate: date,
                       category,
                       receiptAttached: true,
+                      receiptPath: savedExpense.receiptPath ?? undefined,
                       expenseStatus: "unreimbursed",
                       reimbursedAmount: 0,
                       notes,
                       person: payerName,
                       status: "complete",
-                    }, { alreadyPersisted: true });
+                    }, { alreadyPersisted: true, id: savedExpense.id });
                   } catch (saveError) {
                     setScanStatus("error");
                     setActionError(
@@ -3570,6 +3578,7 @@ export function TendTallyApp() {
           ? new Date(`${item.recordDate}T12:00:00`).toISOString()
           : new Date().toISOString());
       const { error } = await client.from("activities").insert({
+        id: item.id,
         circle_id: workspace.circleId,
         recipient_id: workspace.recipientId,
         created_by: session.user.id,
@@ -3589,6 +3598,7 @@ export function TendTallyApp() {
 
     if (item.kind === "Expense") {
       const { error } = await client.from("expenses").insert({
+        id: item.id,
         circle_id: workspace.circleId,
         recipient_id: workspace.recipientId,
         created_by: session.user.id,
@@ -3609,6 +3619,7 @@ export function TendTallyApp() {
 
     if (item.kind === "Help request") {
       const { error } = await client.from("help_requests").insert({
+        id: item.id,
         circle_id: workspace.circleId,
         created_by: session.user.id,
         task: item.title,
@@ -3623,6 +3634,7 @@ export function TendTallyApp() {
     if (item.kind === "Contribution") {
       const contributor = members.find((member) => member.name === item.person);
       const { error } = await client.from("contributions").insert({
+        id: item.id,
         circle_id: workspace.circleId,
         contributor_id: contributor?.id ?? session.user.id,
         recorded_by: session.user.id,

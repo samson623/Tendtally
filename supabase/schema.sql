@@ -337,19 +337,22 @@ returns trigger
 language plpgsql
 set search_path = ''
 as $$
+declare
+  identity_column text;
 begin
-  if new.circle_id <> old.circle_id then
+  if (to_jsonb(new) -> 'circle_id') is distinct from
+     (to_jsonb(old) -> 'circle_id') then
     raise exception 'circle_id cannot be changed';
   end if;
 
-  if tg_table_name = 'activities' and new.created_by <> old.created_by then
-    raise exception 'created_by cannot be changed';
-  elsif tg_table_name = 'expenses' and new.created_by <> old.created_by then
-    raise exception 'created_by cannot be changed';
-  elsif tg_table_name = 'contributions' and new.recorded_by <> old.recorded_by then
-    raise exception 'recorded_by cannot be changed';
-  elsif tg_table_name = 'help_requests' and new.created_by <> old.created_by then
-    raise exception 'created_by cannot be changed';
+  identity_column := case
+    when tg_table_name = 'contributions' then 'recorded_by'
+    else 'created_by'
+  end;
+
+  if (to_jsonb(new) -> identity_column) is distinct from
+     (to_jsonb(old) -> identity_column) then
+    raise exception '% cannot be changed', identity_column;
   end if;
 
   return new;
@@ -488,7 +491,10 @@ with check ((select auth.uid()) = id);
 
 create policy "members_select_circles"
 on public.care_circles for select to authenticated
-using (private.is_circle_member(id));
+using (
+  owner_id = (select auth.uid())
+  or private.is_circle_member(id)
+);
 
 create policy "users_create_owned_circles"
 on public.care_circles for insert to authenticated
