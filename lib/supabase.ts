@@ -1,20 +1,23 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
+// These values are intentionally public browser configuration, not secrets.
+// Environment variables can override them for local or preview deployments.
+const supabaseUrl =
+  process.env.NEXT_PUBLIC_SUPABASE_URL ??
+  "https://xksvbdxivgxxdgvmzzhb.supabase.co";
+const supabasePublishableKey =
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??
+  "sb_publishable_RDIPae8pIk-jk1qqpZ9KoA_vJCwY_qV";
+
 let browserClient: SupabaseClient | null | undefined;
 
 export function isSupabaseConfigured() {
-  return Boolean(
-    process.env.NEXT_PUBLIC_SUPABASE_URL &&
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
-  );
+  return Boolean(supabaseUrl && supabasePublishableKey);
 }
 
 export function isTrustedSupabaseUrl(candidate: string) {
-  const configuredUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  if (!configuredUrl) return false;
-
   try {
-    const expected = new URL(configuredUrl);
+    const expected = new URL(supabaseUrl);
     const received = new URL(candidate);
     return (
       received.origin === expected.origin &&
@@ -31,16 +34,12 @@ export function isTrustedSupabaseUrl(candidate: string) {
 export function getSupabaseBrowserClient(): SupabaseClient | null {
   if (browserClient !== undefined) return browserClient;
 
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const publishableKey =
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-
-  if (!url || !publishableKey) {
+  if (!supabaseUrl || !supabasePublishableKey) {
     browserClient = null;
     return browserClient;
   }
 
-  browserClient = createClient(url, publishableKey, {
+  browserClient = createClient(supabaseUrl, supabasePublishableKey, {
     auth: {
       autoRefreshToken: true,
       persistSession: true,
